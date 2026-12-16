@@ -1,0 +1,5 @@
+allowBuilds:
+  esbuild: true
+  protobufjs: false
+minimumReleaseAgeExclude:
+  - '@larksuiteoapi/node-sdk@1.78.0'

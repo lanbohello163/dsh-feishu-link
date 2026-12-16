@@ -1,0 +1,46 @@
+import { homedir } from 'node:os'
+import Schema from '@deepseek-ai/schemastery'
+
+export interface Config {
+  appId: string
+  appSecret?: string
+  appSecretEnv: string
+  allowUsers: string[]
+  defaultCwd: string
+  allowedWorkspaces: string[]
+  streaming: boolean
+  streamThrottleMs: number
+  approvalMode: 'feishu-first' | 'race'
+  approvalTimeoutSec: number
+  pinConsole: boolean
+  syncMutationTasks: boolean
+  mutationToolNames: string[]
+  feishuTaskListGuid: string
+  feishuTaskMaxCompleted: number
+  /** Incremented by the configuration page to trigger a clean plugin reload. */
+  configRevision: number
+}
+
+export const Config = Schema.object({
+  appId: Schema.string().default('').description('Feishu app ID. Required to connect.'),
+  appSecret: Schema.string().role('secret').description('Feishu app secret. Prefer appSecretEnv.'),
+  appSecretEnv: Schema.string().default('FEISHU_APP_SECRET').description('Environment variable holding the Feishu app secret.'),
+  allowUsers: Schema.array(Schema.string()).default([]).description('Allowed Feishu open_id values. Empty denies everyone.'),
+  defaultCwd: Schema.string().default(homedir()).description('Default working directory for new sessions.'),
+  allowedWorkspaces: Schema.array(Schema.string()).default([]).description('Additional roots allowed for /cwd and /new.'),
+  streaming: Schema.boolean().default(true).description('Post answers, reasoning and tool calls as a live-updating Feishu card.'),
+  streamThrottleMs: Schema.number().default(400).description('Minimum interval in milliseconds between streaming card updates.'),
+  approvalMode: Schema.union([
+    Schema.const('feishu-first'),
+    Schema.const('race'),
+  ]).default('feishu-first').description('Where to handle tool approvals when the session is also open in Desktop: feishu-first asks Feishu first, race accepts whichever side answers first.'),
+  approvalTimeoutSec: Schema.number().default(120).description('Seconds to wait for an approval before it times out.'),
+  pinConsole: Schema.boolean().default(true).description('Pin a persistent DSH console card to the top of the chat.'),
+  syncMutationTasks: Schema.boolean().default(false).description('Sync mutation-type tasks to Feishu Task v2.'),
+  mutationToolNames: Schema.array(Schema.string())
+    .default(['bash', 'pwsh', 'write', 'edit', 'apply_patch'])
+    .description('Tool names (exact match) treated as mutating / side-effecting tasks.'),
+  feishuTaskListGuid: Schema.string().default('').description('Optional Feishu Task v2 tasklist GUID; empty creates standalone tasks.'),
+  feishuTaskMaxCompleted: Schema.number().default(20).description('Max completed plugin-synced Feishu tasks to retain.'),
+  configRevision: Schema.number().default(0).description('Internal revision bumped when settings are saved.'),
+})

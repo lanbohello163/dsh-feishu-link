@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Feishu Bridge",
+    "description": "Chat with your local DSH agent from Feishu direct messages over an outbound long connection — no public IP or tunnel. Switch projects and sessions; stream answers, reasoning, tool calls and the task list; approve tool calls; answer ask_user_question cards; invoke skills; send images and files; toggle agent teams; and keep task history with Feishu Task sync and completion notifications. Direct chats only; configure Feishu app credentials and allowUsers to get started."
+  }
+}

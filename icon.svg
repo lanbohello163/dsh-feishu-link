@@ -1,0 +1,20 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="feishu-bridge-blue" x1="6" y1="7" x2="22" y2="25" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#67C7FE"/>
+      <stop offset="1" stop-color="#4273D8"/>
+    </linearGradient>
+    <linearGradient id="feishu-bridge-cyan" x1="15" y1="12" x2="30" y2="30" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#52D1D0"/>
+      <stop offset="1" stop-color="#2F91BA"/>
+    </linearGradient>
+  </defs>
+  <path d="M8.5 6.5H21.5C23.433 6.5 25 8.067 25 10V17C25 18.933 23.433 20.5 21.5 20.5H14.4L10.2 24.3V20.2C8.34 19.76 7 18.07 7 16.2V10C7 8.067 8.567 6.5 8.5 6.5Z" fill="url(#feishu-bridge-blue)"/>
+  <path d="M16 15.5H27.5C29.433 15.5 31 17.067 31 19V25C31 26.933 29.433 28.5 27.5 28.5H19.4L15.2 32V28C13.34 27.56 12 25.87 12 24V19C12 17.067 13.567 15.5 16 15.5Z" fill="url(#feishu-bridge-cyan)" stroke="#F7FBFF" stroke-width="1.2"/>
+  <circle cx="12.5" cy="13.5" r="1.45" fill="#F7FBFF"/>
+  <circle cx="16.8" cy="13.5" r="1.45" fill="#F7FBFF"/>
+  <circle cx="21.1" cy="13.5" r="1.45" fill="#F7FBFF"/>
+  <circle cx="18.2" cy="22" r="1.4" fill="#F7FBFF"/>
+  <circle cx="22.4" cy="22" r="1.4" fill="#F7FBFF"/>
+  <circle cx="26.6" cy="22" r="1.4" fill="#F7FBFF"/>
+</svg>

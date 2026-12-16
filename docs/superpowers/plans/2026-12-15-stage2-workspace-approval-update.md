@@ -1,0 +1,112 @@
+# 阶段 2 跨项目切换与审批双端策略更新
+
+## 目标
+
+实现 DESIGN.md 更新后的阶段 2（跨项目会话切换、Workspace 同步、卡片化 `/projects` `/sessions`）以及阶段 4 的 `approvalMode: feishu-first | race`。
+
+## 已完成
+
+- `BindingRecord` 支持可空 `sessionId` 与 `workspaceId`；Storage Domain schema 兼容旧记录。
+- `DshAgentRuntime` 接入 `ctx.workspaceRegistry`、`ctx.sessionQuery`、`sessionController.create({ workspaceId })`；查询项目、合并冷/热会话、读取标题、将旧会话 attach 到匹配 Workspace。
+- 新建会话走 `workspaceId` 绑定，因此标准 DSH 会话出现在桌面端对应项目侧边栏。
+- `/projects`（`/ws`）项目卡片、`/sessions [all]` 会话卡片；按钮 `workspace.switch` / `workspace.sessions` / `session.switch` / `projects.open`。
+- Q1–Q6 行为：切换项目自动选最近非空会话、空项目延迟建会话、只读查看会话、默认/全局视图、严格白名单、`/use` 原子绑定、`race` 桌面先点自动收尾。
+- `approvalMode` 配置项与 AprovalHub 竞速逻辑；对绑定会话安装持久 `agent.ctx` approval 监听（包括桌面端发起的回合与 `agent/created` 恢复钩子）；无 `messageId` 时通过 chat 级卡片发送。
+- README / locale 文档更新。
+
+## 验证记录（开发中）
+
+- 自动化测试：21 文件 / 196 测试通过。
+- `pnpm typecheck`、`pnpm build` 通过。
+- 桌面端插件已重新加载 active；真实飞书 `/projects` 卡片点击验证待用户操作后补充。
+
+## 独立复核后修正
+
+- persistent approval 监听器改为派发时读取当前 chat 归属，支持同一活会话跨聊天换绑；signal 从 `req.signal` 透传到 ApprovalHub。
+- 项目卡片补「新建会话」按钮与 `workspace.new` 回调；会话卡片超过 10 条显示总数提示。
+- 可选 DSH 服务改为调用时解析，避免启动顺序导致永久降级；`side` 来源会话从列表中过滤，归档会话不参与项目自动绑定。
+- race 模式飞书审批卡片发送失败时不再抢先返回 `unavailable`，等待并采用 Desktop 决策或超时安全拒绝。
+
+## v3 增量（Q7–Q13 答复后）
+
+- 卡片回调统一为 `value.type` 协议（`project:*` / `session:*` / `task:*` / `approval:decide` / `console:refresh`），解析器兼容旧 `action` 字段。
+- `ConsoleManager` + `buildConsoleCard`：单聊 Pin 常驻 DSH 控制台，300ms 防抖、按事件更新（不轮询）、取消 Pin/patch 失败自动重建重 Pin、无 Pin 权限时持续 patch。
+- 审批卡片临时 Pin（完成/取消/超时/卸载自动 unpin）。
+- `AutomationObserver`：schedule 投递（turn/end 收尾）、goal/changed complete/block、jobs settled 汇总卡片 + Storage Domain `deliveries` 去重；Feishu-originated turn 不重复推。
+- `FeishuTaskSync`：`syncMutationTasks` 开启时把触发 `mutationToolNames` 的任务同步到飞书 Task v2（负责人=发送者、可选清单、完成标记、Top N 清理）。
+- `PairingService` + `/pair`：6 位一次性配对码、5 分钟、5 次错误作废、`paired_users` 表、动态访问名单。
+- `src/config-rpc.ts` + `src/client/index.tsx`：`plugins.bundle.config` 配置页。owner-only connection RPC `/feishu-bridge-config`；`get`/`save`/`pairing.generate`/`pairing.list`/`pairing.unpair`；App Secret 通过 `ctx.credentials.set(ref)`，配置只保留 `appSecretEnv` 引用；`configEditor.edit` 保存普通字段并触发重载（`configRevision` 递增保证仅密钥变化也重载）。
+- 构建：新增 `lib/client.js`（DSH ModuleLoader 包装的 CJS），`pnpm build` 先清理 `lib` 再并行构建 host/client。
+- 已知限制/说明：保存配置时会把当前 profile 配置中遗留的明文 `appSecret` 删除（由 `save` 路径完成）；在 apply 内嵌的异步定时器处于 HMR AsyncLocalStorage 上下文，不能嵌套调用 `configEditor.edit`，因此没有做自动启动迁移，需要经配置页「保存并连接」触发一次。
+
+### v3 验证
+
+- 自动化测试：**26 文件 / 235 测试通过**；`pnpm typecheck`、`pnpm build` 通过。
+- 桌面端插件重载 applied/active；Storage Domain 新表 `paired_users`、`deliveries` 已存在。
+- 配置页 UI 的浏览器手工验收与真实飞书配对/任务联动尚未由本会话完整点击验证（CUA 窗口枚举超时）。
+- 真实运行发现：jobs settled 会对绑定会话里正在执行的每条前台工具命令发卡片。已修复为“turn 运行中 / live agent 为 running 时只跳过作业通知”，并用 `synced` 回归单测锁定；期间产生的测试卡片已通过飞书消息删除 API 清理。
+- 已把 profile YAML 里的明文 `appSecret` 行删除；密钥值此前已由迁移逻辑写入 `~/.dsh/.credentials.yaml` 的 `FEISHU_APP_SECRET` 引用（确认值一致），重启后插件从 credentials 解析并保持 active。
+
+## v4 增量（2026-12-16 Task v2 双向联动）
+
+- 修复真实 `agent/assistant-stream` 的 `chunk` 帧不含 `turn`（只有 `start` 帧带 `turn`）导致实时更新从未进入 observer 的问题：按 `start` 帧记住 turn，chunk 用该 turn 过滤；这是之前"运行中→已完成"跳跃（无流式/工具更新）的根因，也让正向任务同步的 mutation 检测得以生效。
+- 传输层新增 Task v2 get / comment.create / attachment.list，并对 Task API 错误附带 `code`（`FeishuApiError`），可识别 403。
+- `FeishuTaskSync`：设置 `origin:'plugin'|'user'`；创建时写“DSH 正在处理”评论；完成写耗时+摘要评论、失败/取消写原因评论；`loadUserTask` 读取任务详情+下载附件；`attachUserTask` 绑定用户任务并写开始评论。
+- 入站：`feishu-task-link` 从 AppLink / `todo` 卡片 / 含任务 GUID 的 `interactive` 卡片提取 task GUID；router 拉取任务与附件存入 `.dsh-feishu-inbox/<messageId>/`；403 友好提示；无权限不调用 Agent。`syncMutationTasks` 同时管两个方向（默认 false；测试期间 profile 里已置 true）。
+- 补上遗漏的 `session:list` 卡片回调（Pin 控制台「切换会话」按钮之前无处理）。
+- 配置页新增 Task v2 双向联动与 `pinConsole` 设置项；`config-rpc`/snapshot/patch 校验同步扩展。
+- 真实验证：用户身份创建任务并分配 bot → 发送 AppLink 到飞书会话来带附件 → 写入进度评论、下载附件成功交给 Agent、完成后 comments 有「✅ 已完成 · 耗时 7.7s · 摘要：收到飞书任务测试」，任务 completed_at 已设置；反向真实：发 prompt 让其调用 pwsh → 首次工具出现时创建任务、写「DSH 正在处理」评论、完成后评论「✅ 已完成 · 耗时 14.5s · 摘要：forward测试4完成。」，completed_at 设置；之后清理了 3 个测试任务及测试附件、把绑定切回原会话，保留 `syncMutationTasks=true`。
+- 自动化测试：**27 文件 / 247 测试通过**，typecheck/build 通过；插件重载 active。
+
+## v5 增量（2026-12-16 技能指令 + 未知斜杠透传）
+
+- `parseCommand` 新增 `/skills`、`/skill <名称> [要求]`；未知 `/...` 不再报错，原样返回 `kind:'text'` 透传给当前 DSH 会话（覆盖 /goal、/compact、/plan 等）。
+- `AgentRuntime.listSkills?()`：`DshAgentRuntime` 优先调用 `ctx.sessionSkillCatalog.list({sessionId}, signal)`；无会话或失败时回退 `ctx.skills.list({cwd, signal})` 并按 `invocation.userInvocable !== false` 过滤。
+- `buildSkillListCard`：显示技能名、描述、whenToUse、最多 30 条与 `/skill` 提示；`/help` 卡片/文本增加两个命令说明。
+- Router：`/skills` 查询当前绑定 sessionId（未绑定 session 用 cwd）发送卡片；`/skill` 校验存在（大小写兜底）后把 `/<name> [request]` 通过普通文本队列交给 Agent，由 `dsh-tool-skill` 的 `/name` token 注入技能说明；未知技能/非法名称直接回复不调用 Agent。
+- 真实飞书验证：`/skills` 返回「DSH 技能 · 当前会话可用技能」卡片；`/new` 后 `/skill writing-plans 只回复…` 在 session-3c8d27a2 中完成回复「技能测试完成」，session 日志出现 `<skill_content>`，任务 prompt 为 `/writing-plans …`；验证后 `/use session-e382981d…` 已恢复原绑定。
+- 自动化测试：**27 文件 / 253 测试通过**，typecheck/build 通过；插件重载 active。新增测试 session `session-3c8d27a2…`（当前项目）可删除。
+
+## v6 增量（2026-12-16 技能快捷方式）
+
+- `buildSkillListCard` 每个技能（最多 20 条）增加「使用此技能」按钮，回调 `{type:'skill:use', skillName}`；index 分发到 `router.handleSkillPick(chatId, skillName)`。
+- `handleSkillPick`：校验技能仍存在（精确名忽略大小写），记录 `pendingSkillByChat[chatId]` 并回复提示；随后第一条非命令文本由 `handleMessage` 转为 `/<skill> <要求>` 调用现有 `/skill` 流程；`/cancel` 取消；其他显式命令会清除待选；reload 后内存待选丢失。
+- `/skill` 支持唯一前缀匹配（不区分大小写），歧义时回复候选列表；`/s` 作为 `/skill` 短别名。
+- 真实飞书：`/skills` 卡片（含按钮）成功发送；`/s dev 只回复…` 正确把任务 prompt 解析为 `/dev-test-accept …`；`/s d 帮我看看` 返回候选列表（dev-test-accept、diagnose-windows-sandbox-acl、diagram-design、dsh-doc、dsh-upgrade-plugin）。当前会话 T-1010 的最终回复会在本对话轮结束后由排队的技能消息产生。
+- 自动化测试：**27 文件 / 255 测试通过**，typecheck/build 通过；插件重载 active。
+
+## v7 增量（2026-12-16 提问卡片 / DSH todo / /team / 任务完成回写）
+
+- `questions/question-broker.ts` + `question-card.ts`：监听 `user-questions/request`（index 用 `{prepend:true}` 保证优先级高于 Web 远端监听；绑定的会话走飞书，未绑定走 `next()`）；问题选项卡（单选/多选/其他文字/跳过）、多题、答案 batch 按 DSH 期望格式返回；`signal` abort + dispose 取消卡片；`answerText` 捕获自定义文本；router 增加 `questions` port 在 handleMessage 最先消费待回答文本。
+- TaskCard 新增 `TaskTodoView[]`：runtime 从 `session/event` 的 `todo/write` 提取最新列表，`PromptProgress.todos` → StreamUpdater 卡片显示已完成/进行中/待处理 + 计数。
+- `/team [on|off]`（及帮助卡片/文本）：runtime `isAgentTeamEnabled` / `setAgentTeamEnabled` 调 `ctx.agentTeams.isEnabled/setEnabled`，仅影响根会话，持久化在 session `team/mode`；team 命令归入 mutating 队列。真实飞书在临时会话验证 `/team` 未开启→`/team on` 已开启→`/team` 已开启→`/team off` 已关闭，绑定已还原。
+- 任务完成回写可靠性：`finalizeTrackedTask` 先 `feishuTasks.finalize` 再发长任务通知；FeishuTaskSync 记录 `feishuTaskClosedAt` 成功标记，新增 `reconcile()` 在插件启动重试未完成回写的终态任务；`finalize` 用 `record.finishedAt` 作为完成时间和耗时。重载后 T-1012 已由 reconcile 写上 `completed_at` 和完成评论（之后把 comment 里 10519.5s 修正为 3747.8s，completed_at API 不允许二次改非零值所以保留 reconcile 时间）。
+- `/task <id>` 附飞书任务 AppLink；卡片的 `question:*` 回调经白名单/配对用户校验后由 broker 处理；card action 的 operator 校验同时接受 `/pair` 动态绑定的用户。
+- 自动化测试：**28 文件 / 269 测试通过**，typecheck/build 通过。
+
+### 关于用户 4 点反馈的处理
+
+1. 飞书任务可见性：用用户身份 `task +get-my-tasks` 查得 T-1012 在「我负责的」里（1 条）；完成状态已通过 reconcile 补写（completed_at + 评论），并在 `/task T-1012` 附带 AppLink 方便直达。
+2. ask_user_question 已桥接为飞书选项卡（见上）；由于真实点击需用户操作，暂只由单测覆盖。
+3. DSH todo（已完成/进行中/待处理）显示在流式任务卡片；单测覆盖解析与卡片渲染，未在真实飞书界面截图验收。
+4. 智能体团队：新会话默认关闭，飞书发送 `/team on` 可开启（或桌面端模型/推理等级菜单中的「使用智能体团队」）；`/team` 查看、`/team off` 关闭。
+
+### 事故与修复（2026-12-16 10:55）：并发 onUpdate 造成重复飞书任务
+
+- 现象：一次写操作任务创建了 40 条同名飞书任务（32 条 dev-test-accept 任务 + 8 条此前 forward-check4 漏网 + 之前已删除的 1 条）。
+- 根本原因：`FeishuTaskSync.observe()` 在第一次 `createTask` 返回并写入 `feishuTaskGuid` 之前，被多个流式 `onUpdate` 并发调用，每次都读到 guid 缺失 → 各自调用 createTask。
+- 清理：用租户 token 删除 40 条重复任务，仅保留与当前 T-1012 关联的 `033275df-75b3-4c64-8e0c-ee33cc546719`，并重新搜索确认只剩 1 条。
+- 修复：`creatingTasks: Map<taskId, Promise<boolean>>` 作 in-flight 去重；同一 local task 并发 observe 返回同一 promise；完成写 `feishuTaskGuid` 后不再创建；新增并发回归测试（3 个并发 observe 仅调用 1 次 createTask）。测试 **27 文件 / 256 通过**，typecheck/build 通过。
+- 注：为不打断当前 running 的 T-1012（其驱动着当前 DSH 回复），修复已 build 但未立即重载；待本轮结束后需重载一次才在运行实例生效。
+
+### v8 调研（2026-12-16）：「飞书应用 → 设置 → 应用 → 任务」与会话任务列表
+
+- 用户反馈：通过飞书应用下发的任务在「任务助手 / 我的任务 / 外部任务列表」可见，但在飞书应用窗口的「任务」页不可见；该页空态提示「发送到此会话的任务将展示在这里」。
+- 结论：该页是**会话任务列表**（会话右上角 ··· → 任务），只显示**被分享到此会话的任务**（原生任务卡片消息 `msg_type: todo`），不是任务中心/我负责的任务的全集。插件用 Task v2 OpenAPI 创建任务（用户为 assignee，creator 为应用）不会自动出现在会话任务列表。
+- 实测：
+  - `POST /open-apis/im/v1/messages` 使用 `msg_type: "todo"` + `content {"task_id":"<guid>"}` → HTTP 400，`code 230001 invalid msg_type: todo`（OpenAPI 不支持该客户端专有类型）。
+  - Task v2 API 无 share 接口；`origin.refer_resources` 在 create 中被忽略（只读上下文），返回的 origin 不含该字段。
+  - lark-cli 亦未支持该类型（上游 issue larksuite/cli#2297、#1927）。
+- 可行替代：用户在任务中心打开任务 → 分享 → 选择 dsh-feishu 会话（或应用会话 ··· → 任务 → 查看更多 → 选择任务 → 分享），之后即出现在该会话的任务列表；`/task <id>` 已附 AppLink，插件回复里的任务链接可直接打开。
+- 期间创建的 3 条「可见性测试」任务已全部删除（8d1db901…、b2be250d…、82062b13…）；T-1012 及其余任务不受影响。
+- 未改动插件逻辑（仅清理与调研）。

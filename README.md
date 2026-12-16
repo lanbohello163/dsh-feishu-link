@@ -1,0 +1,129 @@
+# dsh-feishu-bridge
+
+A DeepSeek Harness (DSH) Host plugin that bridges **Feishu China one-to-one chats** and local DSH agents over Feishu's outbound WebSocket long connection. No public IP, domain, or tunnel is required.
+
+## What is included (M1 + M2 + M3)
+
+- Feishu `im.message.receive_v1` over the official `@larksuiteoapi/node-sdk` long connection, using the Feishu China domain.
+- Allowlist by `open_id`; an empty `allowUsers` denies every sender and logs the visitor's `open_id` so it can be added safely.
+- In-memory TTL/LRU deduplication by `event_id` and `message_id` (10 minutes), with an immediate non-blocking event callback.
+- Text-only p2p prompts: when a queued message begins processing, add an `OnIt` reaction, create or resume a DSH session, call the real Agent, and reply with its final text.
+- Standard DSH Workspace-backed sessions: new sessions join a registered DSH project through `ctx.workspaceRegistry` + `sessionController.create({ workspaceId })`, so they appear in the Desktop project sidebar. `sessionQuery` + controller listings provide cold/hot history with titles, project, update time, and running state.
+- `/projects` (alias `/ws`) returns a project picker card. Each project has **Switch project**, **View sessions**, and **New session** buttons. Switch binds the most recently active non-archived session (or stores only `{ workspaceId, cwd }` for an empty project and creates the standard session on the first real message); View is read-only; New switches to that project and clears `sessionId` so the next message creates a fresh standard session.
+- `/sessions [all]` returns a session picker card: current project's 10 most recent, or the global 10 with `all`; rows show title, project, update time, running/archived state, and a **Switch** button. Without a bound project it prefers the project at `defaultCwd` with sessions, then falls back to global recent. More than 10 sessions shows the total and the `/use <sessionId>` hint.
+- Persistent `chatId → { workspaceId, sessionId?, cwd }` bindings in the `feishu_bridge` Storage Domain, so a restart resumes the same DSH conversation. An empty `sessionId` means "project selected, session will be created lazily".
+- A per-chat FIFO queue for ordinary prompts; `/stop` and `/steer` are handled immediately instead of waiting behind a long task.
+- At most one chat in the bridge drives a given DSH Session at a time, and replies are attributed to the submitted `UserMessage.id` rather than whichever turn happened to finish last.
+- Feishu commands: `/projects` (`/ws`), `/sessions [all]`, `/new`, `/stop`, `/steer`, `/status`, `/use`, `/model`, `/cwd`, `/tasks`, `/task`, `/help`. `/help` is returned as a card.
+- Workspace containment for `/new <dir>` and `/cwd <dir>`, including `..` and symlink escape checks.
+- JSON 2.0 running cards updated with 400ms coalescing: status + elapsed time, collapsed reasoning, tool call trace, Markdown answer, and **Stop task** / **New session** buttons.
+- Inbound p2p images, files, and rich-text posts are downloaded to `.dsh-feishu-inbox/<messageId>/` inside the session cwd and passed to the Agent as local path hints.
+- Answers longer than 6,000 characters are truncated in the card (with a notice) and sent as a complete `.md` attachment.
+- Interactive approvals: for the currently bound session, the plugin keeps a persistent agent-scoped `approval/request` answerer on its live `agent.ctx` — including turns started from the Desktop. A root `agent/created` hook attaches the listener when the same session is later resumed. It posts an approval card and waits for a whitelisted **Allow once** / **Reject** click. Timeout (default 120s) rejects safely; cancellation updates the card. `approvalMode` defaults to `feishu-first`; `race` also listens to the Desktop `next()` answerer, ignores `'unavailable'`, and lets the first real decision win. A Desktop win updates the Feishu card to "handled on desktop" and removes its buttons.
+- Audit log lines for task start, approval requests/decisions, and card actions.
+- Persistent task tracking (`tasks` table in `feishu_bridge` domain) with short ids such as `T-1000`, status, duration, prompt, summary/error, and `/tasks` + `/task <taskId>` commands.
+- Proactive task summary card after a bridge task runs at least 30 seconds and finishes done/failed (even if the user switched away from the chat).
+- Cordis service `ctx.feishuBridge.sendMessage(targetChatId, content)` for other plugins/schedules to push a Feishu text message.
+- Card patch retries on Feishu rate-limit/429 responses with 500ms → 1s → 2s exponential backoff; WebSocket reconnect states remain logged.
+
+Group chats and npm/plugin-market publication remain outside this milestone (publication was intentionally deferred).
+
+## Requirements
+
+- DeepSeek Harness `0.3.x`, starting at `0.3.0-rc.2` (`engines.dsh: ^0.3.0-rc.2`).
+- A **Feishu China (open.feishu.cn) enterprise self-built app** with the bot capability enabled. Lark international is not supported.
+- The DSH Desktop application must stay running to receive messages. Feishu long connections do not replay messages sent while DSH was offline.
+
+## Configure
+
+See the [Chinese setup guide](README.zh.md) for the complete Feishu Open Platform walkthrough and permission list.
+
+Minimal configuration:
+
+| Field | Requirement |
+|---|---|
+| `appId` | Feishu app ID in the form `cli_` plus 16 hex characters. Required to connect. |
+| `appSecretEnv` | Environment variable holding the app secret. Defaults to `FEISHU_APP_SECRET`. |
+| `appSecret` | Optional inline fallback. Prefer the environment variable so the secret is not stored in a profile file. |
+| `allowUsers` | Allowed Feishu `open_id` values. Empty denies everyone and logs the sender's `open_id`. |
+| `defaultCwd` | Default working directory for a new session. Defaults to the user home directory. |
+| `allowedWorkspaces` | Non-empty is a strict allowlist: only `defaultCwd` plus these roots. Empty allows `defaultCwd` plus all registered DSH Workspace directories. |
+| `approvalMode` | `'feishu-first'` (default) answers approvals through Feishu cards; `'race'` runs Desktop and Feishu in parallel and lets the first decision win. |
+
+When `appId` or the app secret is missing, the plugin still loads and remains disabled for network work; it logs a configuration hint and never starts the WebSocket.
+
+## Commands
+
+Send these as Feishu p2p text messages:
+
+| Command | Behavior |
+|---|---|
+| `/new [dir]` | Create a fresh session, optionally in an allowed directory. |
+| `/stop` | Cancel the bridge's active DSH turn, or remove its still-queued prompt; other DSH-queued inbox input is preserved. |
+| `/steer <text>` | Add guidance to the active task at its next step boundary. |
+| `/status` | Show connection, session, cwd, model, run state, and queue depth. |
+| `/projects` (`/ws`) | Project picker card: switch project, or read-only view its sessions. |
+| `/sessions [all]` | Session picker card: latest 10 in the current project, or latest 10 globally. |
+| `/tasks` | List the ten most recent tracked tasks with status and duration. |
+| `/task <taskId>` | Show one tracked task's session, prompt, duration, summary or error. |
+| `/use <sessionId>` | Bind an existing cold or live session and its project; its cwd must pass the workspace policy. |
+| `/model <provider/model>` | Validate and select the model for the current session. |
+| `/cwd <dir>` | Validate an allowed directory, then create and bind a new session there. |
+| `/help` | Show the command list. |
+
+Ordinary messages sent while a task is running are queued and run serially for that chat. `/stop` and `/steer` bypass that queue.
+
+## Security and data
+
+- App secrets are read from `appSecretEnv` first; logs redact configured secrets, access tokens, and common secret fields.
+- Unauthorized senders never reach the Agent. The denial log contains their `open_id` for deliberate allowlisting.
+- Approval buttons and task-card buttons require a whitelisted `operator.open_id`; non-whitelisted clicks never settle an approval.
+- Approval cards show tool name, reason, and an argument summary. Approval requests time out fail-closed and are cancelled when their Agent turn is aborted.
+- `/new`, `/cwd`, `/projects`, `/sessions`, `/use`, and picker buttons resolve real paths. With `allowedWorkspaces` empty the policy permits `defaultCwd` + registered project directories; when non-empty it is strict and only `defaultCwd` + listed roots are visible/selectable.
+- Two bridge chats cannot drive the same Session at the same time. If a bridge prompt is still queued behind another turn (for example a Desktop turn), `/stop` removes only the bridge's pending input and lets the other turn continue. Once the bridge's own turn is active, `/stop` cancels that turn and preserves other DSH-queued inbox input.
+- The plugin sends conversation text to your configured DSH Agent (and therefore to its configured model provider) and stores only the chat-to-session binding in DSH storage.
+- Task records persist locally in the `feishu_bridge` `tasks` table; other plugins can push a text message through `ctx.feishuBridge.sendMessage(targetChatId, content)`.
+- Disabling or unloading the plugin stops accepting messages, cancels its active turns, discards its queued text, closes the WebSocket, and closes the Storage Domain.
+
+## Development
+
+```sh
+pnpm install
+pnpm test
+pnpm typecheck
+pnpm build
+```
+
+The built package entry is `lib/index.js` with declarations under `lib/types/`. The bundle patch inserts row `feishu-bridge` with package name `dsh-feishu-bridge`.
+
+## Known M3 limits
+
+## v3 additions (pinned console / automation / Feishu tasks / settings page / pairing)
+
+- **Pinned "DSH Console" card**: `pinConsole` (default `true`). Sent and pinned after the first binding/next message; shows project, session title, cwd, model, run state, connection state, with buttons for Switch project / Switch session / New session / Stop task / Refresh. Patched with a 300ms debounce only on binding changes, `agent/status` transitions, approval enter/leave, `/model`, and connection-state changes (no polling). If the user unpins it or the card cannot be patched, it is rebuilt and re-pinned; when pinning is forbidden it degrades to patching the existing card. `consoleMessageId` is persisted in the binding and preserved across project/session switches.
+- **Callback protocol**: card buttons use `action.value.type` (`project:list`, `project:switch`, `project:sessions`, `project:new`, `session:list`, `session:use`, `session:new`, `task:stop`, `approval:decide`, `console:refresh`). The parser still accepts legacy `action`-named cards and normalizes them.
+- **Temporary approval pin**: approval cards are pinned while pending and unpinned on any terminal outcome (allow/reject/timeout/cancel/desktop win/dispose). Pin failures only log a warning.
+- **DSH automation notifications**: root-level `session/event` recognizes `[SCHEDULE REMINDER]` / `[SCHEDULE REMINDER BATCH]` deliveries (never `[SCHEDULE CHANGE]`) and sends a summary card when the turn ends; `goal/changed` complete/block events and `ctx.jobs.events.subscribe({owners:'all'})` settled events are pushed too (ignoring teardown and unowned jobs). Feishu-originated turns already streamed to the chat are not duplicated. Delivery keys are persisted in the `deliveries` Storage Domain table. Only bound sessions notify.
+- **Feishu Task v2 sync** (off by default): with `syncMutationTasks: true`, Feishu-originated tasks that use a tool listed in `mutationToolNames` (default `['bash','pwsh','write','edit','apply_patch']`) are mirrored to Feishu Tasks with the sender as assignee and optional `feishuTaskListGuid`; completion sets `completed_at`, failures/cancellations only update the description; at most `feishuTaskMaxCompleted` (default 20) completed synced tasks are kept and older ones are deleted. Requires `task:task:write` / `task:task:read`.
+- **Bidirectional Feishu Task v2 (design update 2026-12-16)**: the same `syncMutationTasks` switch controls both directions (default `false`). Forward: on the first tool matching `mutationToolNames`, lazily create a task (`origin:'plugin'`) and post a “🤖 DSH 正在处理” comment; on success write duration + summary comment and `completed_at`, on failure/cancel keep it open and comment the reason; Top-N cleanup covers both plugin-created and user-origin completed tasks, never touches running/failed tasks, and logs + skips a 403 delete. Reverse: a user-sent Feishu task AppLink (`todo/detail?guid=…`) or task card message (`todo` / `interactive` carrying a task GUID) loads the title/description and all attachments into the current session's `.dsh-feishu-inbox/<messageId>/`, writes progress comments, and completes the task with a summary comment. A 403 is answered with “ask the owner/follower to add the bot” guidance. Requires `task:task:write` / `task:task:read`.
+- The settings page now also exposes the Task v2 section (`syncMutationTasks`, `mutationToolNames`, `feishuTaskListGuid`, `feishuTaskMaxCompleted`) and `pinConsole`.
+- **Skills commands (design update 2026-12-16)**: `/skills` lists the current project/session's user-invocable skills as a card using `ctx.sessionSkillCatalog.list({sessionId})` (falls back to `ctx.skills.list({cwd})`, keeping only `invocation.userInvocable`) with name, description and whenToUse. `/skill <name> [request]` validates the name and then enqueues a native DSH prompt `/name request` as a normal user message, so `dsh-tool-skill` injects the skill instructions; an unknown skill is reported without calling the Agent. **Unknown slash commands** (`/goal`, `/compact`, `/plan`, custom skill tokens…) are no longer rejected: they pass through unchanged to the current DSH session as ordinary prompt text.
+- **Skill shortcuts**: each skill in the `/skills` card has a **Use this skill** button (`skill:use` callback). Clicking it remembers the skill and asks for the requirement; the next message is sent as `/skill-name <requirement>`. Send `/cancel` to clear the pending skill. `/skill` also accepts a **unique prefix** (e.g. `/s dev …` → `/dev-test-accept …`); ambiguous prefixes reply with candidates. `/s` is a short alias for `/skill`.
+- **DSH todo list on task cards**: the latest `todo_write` / `todo/write` snapshot is rendered on the streaming card with `✅ completed / 🔄 in_progress / ⬜ pending` and a completion count.
+- **`ask_user_question` answered from Feishu**: a prepended root listener on `user-questions/request` renders questions as Feishu card buttons (single-select, multi-select with per-question submit, custom text via “other…”, skip). Questions without options consume the next plain message as the answer (`/cancel` skips). The answer is returned through the waterfall; abort or plugin unload cancels the card and releases the wait.
+- **`/team [on|off]`**: read or toggle the current session's agent-team collaboration mode (`ctx.agentTeams.setEnabled`; persisted as `team/mode` for that session). Same switch as Desktop's “use agent teams” in the model/reasoning menu; new sessions default to off, so send `/team on` after `/new` from Feishu.
+- Task completion write-back now runs before the optional long-task summary notification; on startup terminal synced tasks without a completion marker are reconciled (comment + completed_at retried) using their recorded `finishedAt`. `/task <id>` includes the Feishu Task AppLink when linked.
+- **Bundle settings page**: the client entry `./client` registers `plugins.bundle.config` (key `dsh-feishu-bridge`). It edits App ID, writes App Secret through `ctx.credentials` reference `appSecretEnv` (default `FEISHU_APP_SECRET`) so the YAML keeps only the reference, shows live connection status, edits `defaultCwd`, `allowedWorkspaces`, `streaming`, `approvalMode`, `approvalTimeoutSec`, generates a six-digit pairing code with countdown/copy, lists paired users, and unbinds them. Saves go through `configEditor.edit` (the internal `configRevision` field forces a reload even when only the secret changed). Without a credentials service only the reference name is editable.
+- **`/pair` pairing**: six digits, five-minute TTL, single use, invalidated after five wrong attempts. While a code is active a non-whitelisted sender may only send `/pair <code>`; success adds the user to the dynamic allowlist and persists to `paired_users` (unbinding reverts to static `allowUsers`).
+- **New Storage Domain tables**: `paired_users`, `deliveries`; `bindings.consoleMessageId`; `tasks.mutated` / `feishuTaskGuid`.
+- **New config fields**: `pinConsole`, `syncMutationTasks`, `mutationToolNames`, `feishuTaskListGuid`, `feishuTaskMaxCompleted` (plus internal `configRevision`).
+- Npm / market publication is intentionally still **not** performed.
+
+## Known M3 limits
+
+- Group chats are not supported.
+- Streaming cards are patch-throttled, not Feishu native token-by-token streaming mode; very fast deltas are coalesced by design.
+- Arbitrary Agent-produced images/files are not auto-discovered from tool output. Long final answers are automatically uploaded; the transport exposes image/file upload helpers for later proactive media work.
+- Npm / plugin-market publication is intentionally not performed in this milestone.
+- Proactive summary cards are sent for done/failed tasks whose duration reaches 30 seconds; ordinary task results are shown in the streaming card.
+- Deduplication is in memory and lasts ten minutes; after a DSH restart Feishu may redeliver recent events, but the persisted chat binding still recovers the original session.

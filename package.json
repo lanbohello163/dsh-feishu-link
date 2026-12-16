@@ -2,6 +2,25 @@
   "name": "dsh-feishu-link",
   "version": "0.1.0",
   "description": "Chat with DeepSeek Harness from Feishu direct messages: streaming replies, tool approvals, questions, skills, tasks, and agent teams over an outbound WebSocket.",
+  "license": "MIT",
+  "author": "lanbohello163",
+  "homepage": "https://github.com/lanbohello163/dsh-feishu-link#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lanbohello163/dsh-feishu-link.git"
+  },
+  "bugs": {
+    "url": "https://github.com/lanbohello163/dsh-feishu-link/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "feishu",
+    "lark",
+    "chatbot",
+    "bridge"
+  ],
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",
@@ -22,7 +41,7 @@
   "files": [
     "lib",
     "locale/*.json",
-    "docs",
+    "LICENSE",
     "icon.svg",
     "cordis.patch.yml",
     "README.md",

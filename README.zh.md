@@ -52,7 +52,15 @@
 
 ## 二、安装插件
 
-安装前先执行 `pnpm install && pnpm build`。然后在 DSH Desktop 的**插件**页面选择**添加插件**，指向本项目目录（本地链接安装）；构建后的包入口为 `lib/index.js`。DSH Desktop 负责管理 desktop profile，本机不能直接用普通命令行修改该 profile。
+### 从插件市场 / npm 安装（推荐）
+
+插件发布为 npm 包 `dsh-feishu-link`。在 DSH Desktop 打开**插件**页面，点击**添加插件 → 安装第三方插件**，输入 `dsh-feishu-link` 并确认安装；在插件市场（dsh-market / Discover）里搜索 `Feishu` 或 `dsh-feishu-link` 也可以直接安装。装载后在**插件**页面启用 `feishu-bridge` 并填写配置。
+
+> 插件市场的收录由维护者审核；若暂时搜不到，直接按 npm 包名安装即可。
+
+### 本地开发安装
+
+先执行 `pnpm install && pnpm build`，再在 DSH Desktop 的**插件**页面选择**添加插件**，指向本项目目录（本地链接安装）；构建后的包入口为 `lib/index.js`。DSH Desktop 负责管理 desktop profile，本机不能直接用普通命令行修改该 profile。
 
 ## 三、配置
 

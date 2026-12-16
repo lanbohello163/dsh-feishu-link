@@ -34,6 +34,14 @@ A DeepSeek Harness (DSH) Host plugin that bridges **Feishu China one-to-one chat
 - A **Feishu China (open.feishu.cn) enterprise self-built app** with the bot capability enabled. Lark international is not supported.
 - The DSH Desktop application must stay running to receive messages. Feishu long connections do not replay messages sent while DSH was offline.
 
+## Install
+
+The plugin is published on npm as `dsh-feishu-link`. In DSH Desktop open **Plugins → Add plugin → Install third-party plugin**, enter `dsh-feishu-link`, and confirm. Once listed in the plugin market (dsh-market / Discover), search for `Feishu` or `dsh-feishu-link` and install from there.
+
+For local development, run `pnpm install && pnpm build`, then use **Plugins → Add plugin** in DSH Desktop to point at this project directory (local link install). The built entry is `lib/index.js`; DSH Desktop owns its desktop profile.
+
+> Plugin market listings are reviewed by maintainers. If the entry is not listed yet, install it directly by npm package name.
+
 ## Configure
 
 See the [Chinese setup guide](README.zh.md) for the complete Feishu Open Platform walkthrough and permission list.

@@ -73,6 +73,18 @@ export interface PromptObserver {
   onUpdate?(snapshot: PromptProgress): void
 }
 
+/** Live view of a turn that is already running in DSH (e.g. started in Desktop). */
+export interface RunningWatch {
+  /** Latest accumulated view at attach time, for the first card render. */
+  readonly initial: PromptProgress
+  /** Wall-clock time the observed turn started, when DSH recorded it. */
+  readonly startedAt?: number
+  /** Resolves when the observed turn ends, or with cancelled after stop(). */
+  readonly done: Promise<PromptOutcome>
+  /** Stop observing without cancelling the underlying turn. */
+  stop(): void
+}
+
 export interface AgentRuntime {
   createAgent(cwd: string, workspaceId?: string): Promise<RoutedAgent>
   resumeAgent(sessionId: string): Promise<RoutedAgent>
@@ -83,6 +95,7 @@ export interface AgentRuntime {
     context: PromptContext,
     observer?: PromptObserver,
   ): Promise<PromptOutcome>
+  observeRunning?(agent: RoutedAgent, observer?: PromptObserver): RunningWatch | undefined
   steer(agent: RoutedAgent, text: string, context: PromptContext): Promise<void>
   cancel(agent: RoutedAgent): Promise<void>
   selectModel(agent: RoutedAgent, provider: string, model: string): Promise<void>
@@ -141,6 +154,13 @@ interface ChatState {
   /** Queued plus currently executing ordinary messages. */
   pending: number
   active?: ActiveTask
+}
+
+interface RunningWatchHandle {
+  sessionId: string
+  agent: RoutedAgent
+  stopped: boolean
+  stop(note?: string): void
 }
 
 function errorMessage(error: unknown): string {
@@ -222,6 +242,7 @@ export class SessionRouter {
   private readonly states = new Map<string, ChatState>()
   private readonly pendingSkillByChat = new Map<string, string>()
   private readonly sessionOwners = new Map<string, string>()
+  private readonly runningWatches = new Map<string, RunningWatchHandle>()
   private shuttingDown = false
   private shutdownPromise: Promise<void> | undefined
 
@@ -248,6 +269,153 @@ export class SessionRouter {
       this.console?.requestUpdate(chatId)
     } catch (error) {
       this.logger.warn(`feishu-bridge: console update request failed: ${errorMessage(error)}`)
+    }
+  }
+
+  /** Stop the passive running-session sync for this chat without cancelling the DSH turn. */
+  private stopRunningWatch(chatId: string, note?: string): void {
+    const handle = this.runningWatches.get(chatId)
+    if (handle === undefined) return
+    handle.stop(note)
+  }
+
+  private watchRunningSession(chatId: string, sessionId: string): void {
+    if (this.shuttingDown || this.runtime.observeRunning === undefined) return
+    void this.startRunningWatch(chatId, sessionId).catch((error: unknown) => {
+      this.logger.warn(`feishu-bridge: failed to follow running session: ${errorMessage(error)}`)
+    })
+  }
+
+  /**
+   * After a switch: if the newly bound session is already running (typically a
+   * Desktop-started turn), follow that turn and stream its progress into a
+   * read-only feedback card. The watch is passive and never submits a prompt.
+   */
+  private async startRunningWatch(chatId: string, sessionId: string): Promise<void> {
+    if (this.runtime.observeRunning === undefined) return
+    let agent = this.runtime.getLiveAgent(sessionId)
+    if (agent === undefined) {
+      try {
+        agent = await this.runtime.resumeAgent(sessionId)
+      } catch {
+        return
+      }
+    }
+    if (this.shuttingDown || agent.status !== 'running') return
+    if (this.store.get(chatId)?.sessionId !== sessionId) return
+
+    let updater: StreamUpdater | undefined
+    let latest: PromptProgress | undefined
+    const watch = this.runtime.observeRunning(agent, {
+      onUpdate: (snapshot) => {
+        latest = snapshot
+        updater?.update(snapshot)
+      },
+    })
+    if (watch === undefined) return
+    latest = watch.initial
+
+    const handle: RunningWatchHandle = {
+      sessionId,
+      agent,
+      stopped: false,
+      stop: (note?: string) => {
+        if (handle.stopped) return
+        handle.stopped = true
+        watch.stop()
+        if (this.runningWatches.get(chatId) === handle) this.runningWatches.delete(chatId)
+        if (updater !== undefined) {
+          void updater.complete({
+            status: 'cancelled',
+            answer: note ?? '已停止同步该会话的运行进度。',
+            notice: '仅停止飞书进度同步，DSH 任务未被中断。',
+          }).catch((error: unknown) => {
+            this.logger.warn(`feishu-bridge: running watch card close failed: ${errorMessage(error)}`)
+          })
+        }
+      },
+    }
+
+    const initial = latest ?? watch.initial
+    if (this.streaming && this.messaging.patchCard !== undefined && this.messaging.sendCardToChat !== undefined) {
+      const sendCard = this.messaging.sendCardToChat.bind(this.messaging)
+      const patchCard = this.messaging.patchCard.bind(this.messaging)
+      try {
+        updater = new StreamUpdater({
+          transport: {
+            replyCard: async (_anchor: string, card: Record<string, unknown>) => {
+              const id = await sendCard(chatId, card)
+              if (typeof id !== 'string' || id.length === 0) {
+                throw new Error('sendCardToChat returned no card message id')
+              }
+              return id
+            },
+            patchCard,
+          },
+          throttleMs: this.streamThrottleMs,
+          logger: this.logger,
+          initialState: {
+            chatId,
+            sessionId,
+            status: 'running',
+            startedAt: watch.startedAt ?? this.now(),
+            answer: initial.answer,
+            reasoning: initial.reasoning,
+            tools: [...initial.tools],
+            ...(initial.todos === undefined ? {} : { todos: [...initial.todos] }),
+            notice: '正在同步此会话在 DSH 中运行中的任务',
+          },
+        })
+        await updater.start('')
+        if (latest !== undefined) updater.update(latest)
+      } catch (error) {
+        this.logger.warn(`feishu-bridge: failed to start running-session card: ${errorMessage(error)}`)
+        updater = undefined
+      }
+    }
+
+    if (this.shuttingDown || this.store.get(chatId)?.sessionId !== sessionId) {
+      watch.stop()
+      if (updater !== undefined) {
+        await updater.complete({ status: 'cancelled', answer: '已停止同步该会话的运行进度。' })
+      }
+      return
+    }
+
+    this.runningWatches.set(chatId, handle)
+
+    const outcome = await watch.done
+    if (handle.stopped) return
+    handle.stopped = true
+    if (this.runningWatches.get(chatId) === handle) this.runningWatches.delete(chatId)
+
+    let status: TaskCardState['status'] = 'completed'
+    let answer: string
+    switch (outcome.kind) {
+      case 'completed':
+        status = 'completed'
+        answer = outcome.text
+        break
+      case 'empty':
+        status = 'completed'
+        answer = 'Agent 完成了本轮，但没有返回文本内容。'
+        break
+      case 'cancelled':
+        status = 'cancelled'
+        answer = '⏹ 任务已中断。'
+        break
+      case 'failed':
+        status = 'failed'
+        answer = `❌ Agent 执行失败：${outcome.message}`
+        break
+    }
+    try {
+      if (updater !== undefined) await updater.complete({ status, answer })
+      else if (this.messaging.sendTextToChat !== undefined) {
+        await this.messaging.sendTextToChat(chatId, answer)
+      }
+    } catch (error) {
+      this.logger.warn(`feishu-bridge: running-session feedback send failed: ${errorMessage(error)}`)
     }
   }
 
@@ -360,6 +528,9 @@ export class SessionRouter {
   shutdown(): Promise<void> {
     if (this.shutdownPromise !== undefined) return this.shutdownPromise
     this.shuttingDown = true
+    for (const chatId of [...this.runningWatches.keys()]) {
+      this.stopRunningWatch(chatId, '插件正在卸载，已停止同步该会话的运行进度。')
+    }
     const states = [...this.states.entries()]
     for (const [, state] of states) {
       if (state.active !== undefined) state.active.cancelled = true
@@ -382,7 +553,17 @@ export class SessionRouter {
   /** Card button: stop the bridge-owned active turn for this chat. */
   async handleCardStop(chatId: string): Promise<boolean> {
     const active = this.states.get(chatId)?.active
-    if (active === undefined) return false
+    if (active === undefined) {
+      const watch = this.runningWatches.get(chatId)
+      if (watch === undefined) return false
+      try {
+        await this.runtime.cancel(watch.agent)
+        return true
+      } catch (error) {
+        this.logger.warn(`feishu-bridge: card stop (watched session) failed: ${errorMessage(error)}`)
+        return false
+      }
+    }
     active.cancelled = true
     if (active.agent === undefined) return true
     try {
@@ -835,6 +1016,7 @@ export class SessionRouter {
       ...(workspaceId === undefined ? {} : { workspaceId }),
       updatedAt: this.now(),
     }
+    this.stopRunningWatch(chatId, '已切换到新会话，停止同步上一个会话的进度。')
     await this.store.put(chatId, record)
     this.runtime.setApprovalBinding?.(chatId, agent.id)
     this.requestConsoleUpdate(chatId)
@@ -921,7 +1103,17 @@ export class SessionRouter {
   private async handleStop(message: IncomingMessage): Promise<void> {
     const active = this.states.get(message.chatId)?.active
     if (active === undefined) {
-      await this.reply(message.messageId, '当前没有正在运行的任务。')
+      const watch = this.runningWatches.get(message.chatId)
+      if (watch === undefined) {
+        await this.reply(message.messageId, '当前没有正在运行的任务。')
+        return
+      }
+      try {
+        await this.runtime.cancel(watch.agent)
+        await this.reply(message.messageId, '⏹ 已请求停止当前任务。')
+      } catch (error) {
+        await this.reply(message.messageId, `❌ 停止任务失败：${errorMessage(error)}`)
+      }
       return
     }
     active.cancelled = true
@@ -940,12 +1132,13 @@ export class SessionRouter {
 
   private async handleSteer(message: IncomingMessage, text: string): Promise<void> {
     const active = this.states.get(message.chatId)?.active
-    if (active?.agent === undefined) {
+    const target = active?.agent ?? this.runningWatches.get(message.chatId)?.agent
+    if (target === undefined) {
       await this.reply(message.messageId, '当前没有正在运行的任务可引导。')
       return
     }
     try {
-      await this.runtime.steer(active.agent, text, { chatId: message.chatId, messageId: message.messageId })
+      await this.runtime.steer(target, text, { chatId: message.chatId, messageId: message.messageId })
       await this.reply(message.messageId, '📝 已把引导发送给正在运行的任务。')
     } catch (error) {
       await this.reply(message.messageId, `❌ 发送引导失败：${errorMessage(error)}`)
@@ -1494,9 +1687,11 @@ export class SessionRouter {
             cwd: latest.cwd === undefined ? cwd : await this.resolveAllowedPath(latest.cwd),
             updatedAt: this.now(),
           })
-          this.runtime.setApprovalBinding?.(chatId, latest.sessionId)
-          this.requestConsoleUpdate(chatId)
-          const title = latest.title ?? latest.sessionId
+            this.runtime.setApprovalBinding?.(chatId, latest.sessionId)
+            this.requestConsoleUpdate(chatId)
+            this.stopRunningWatch(chatId, '已切换会话，停止同步上一个会话的进度。')
+            this.watchRunningSession(chatId, latest.sessionId)
+            const title = latest.title ?? latest.sessionId
           result = {
             ok: true,
             message: `✅ 已切换到项目 ${workspace.title}\n当前会话：${title}\nSession: ${latest.sessionId}\n如需全新对话，直接发送 /new。`,
@@ -1507,9 +1702,10 @@ export class SessionRouter {
             cwd,
             updatedAt: this.now(),
           })
-          this.runtime.setApprovalBinding?.(chatId, undefined)
-          this.requestConsoleUpdate(chatId)
-          result = {
+            this.runtime.setApprovalBinding?.(chatId, undefined)
+            this.requestConsoleUpdate(chatId)
+            this.stopRunningWatch(chatId, '已切换项目，停止同步上一个会话的进度。')
+            result = {
             ok: true,
             message: `✅ 已切换到项目 ${workspace.title}\n该项目还没有会话；下一条消息会在项目中新建标准 DSH 会话。`,
           }
@@ -1543,6 +1739,7 @@ export class SessionRouter {
         })
         this.runtime.setApprovalBinding?.(chatId, undefined)
         this.requestConsoleUpdate(chatId)
+        this.stopRunningWatch(chatId, '已准备新会话，停止同步上一个会话的进度。')
         result = {
           ok: true,
           message: `✅ 已切换到项目 ${workspace.title}\n已准备全新会话；发送下一条消息时会在该项目中创建标准 DSH 会话。`,
@@ -1612,6 +1809,8 @@ export class SessionRouter {
       await this.runtime.attachSessionToWorkspace?.(sessionId, cwd).catch(() => undefined)
       this.runtime.setApprovalBinding?.(chatId, sessionId)
       this.requestConsoleUpdate(chatId)
+      this.stopRunningWatch(chatId, '已切换会话，停止同步上一个会话的进度。')
+      this.watchRunningSession(chatId, sessionId)
       const title = summary?.title ?? sessionId
       return {
         ok: true,

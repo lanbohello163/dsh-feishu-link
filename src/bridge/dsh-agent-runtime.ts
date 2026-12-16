@@ -10,6 +10,7 @@ import type {
   PromptProgress,
   RoutedAgent,
   RoutedModelSelection,
+  RunningWatch,
 } from '../router/session-router.js'
 import type { TaskTodoView, ToolCallView } from '../renderer/card-builder.js'
 import type { AgentSkillSummary, PromptOutcome, SessionSummary, WorkspaceSummary } from '../types.js'
@@ -28,6 +29,8 @@ export interface DshSessionEventLike {
   readonly seq: number
   readonly type: string
   readonly data?: unknown
+  /** Unix epoch milliseconds at append (present on real DSH session events). */
+  readonly time?: number
 }
 
 export interface DshModelLike {
@@ -349,6 +352,100 @@ function activeTurnForMessage(
     }
   }
   return { turn, ended }
+}
+
+/** The turn that started but has no matching turn/end yet. */
+function activeTurnFromEvents(
+  events: readonly DshSessionEventLike[],
+): { turn: number; startSeq: number; startedAt?: number } | undefined {
+  const ended = new Set<number>()
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index]!
+    if (event.type === 'turn/end') {
+      const endedTurn = turnNumberOf(event)
+      if (endedTurn !== undefined) ended.add(endedTurn)
+      continue
+    }
+    if (event.type !== 'turn/start') continue
+    const turn = turnNumberOf(event)
+    if (turn === undefined || ended.has(turn)) continue
+    return {
+      turn,
+      startSeq: event.seq,
+      ...(typeof event.time === 'number' ? { startedAt: event.time } : {}),
+    }
+  }
+  return undefined
+}
+
+/** Fold one complete turn (start through its turn/end) into an outcome. */
+function turnOutcomeForTurn(
+  events: readonly DshSessionEventLike[],
+  turn: number,
+): PromptOutcome {
+  let startIndex = -1
+  for (let index = 0; index < events.length; index++) {
+    const event = events[index]!
+    if (event.type === 'turn/start' && turnNumberOf(event) === turn) startIndex = index
+  }
+  if (startIndex === -1) return { kind: 'empty' }
+  let endIndex = events.length - 1
+  for (let index = startIndex + 1; index < events.length; index++) {
+    const event = events[index]!
+    if (event.type === 'turn/start') {
+      const nextTurn = turnNumberOf(event)
+      if (nextTurn !== undefined && nextTurn !== turn) {
+        endIndex = index - 1
+        break
+      }
+    }
+    if (event.type === 'turn/end' && turnNumberOf(event) === turn) {
+      endIndex = index
+      break
+    }
+  }
+  return promptOutcomeFromEvents(events.slice(startIndex, endIndex + 1), -1)
+}
+
+function assistantTextFromEvent(event: DshSessionEventLike): string | undefined {
+  const content = recordOf(recordOf(event.data)?.message)?.content
+  if (!Array.isArray(content)) return undefined
+  const text = extractTextContent(content as readonly ContentBlock[], { separator: '\n', trim: true })
+  return text.length > 0 ? text : undefined
+}
+
+function reasoningFromStream(stream: unknown): string {
+  if (!Array.isArray(stream)) return ''
+  let text = ''
+  for (const record of stream) {
+    const item = recordOf(record)
+    if (item === undefined) continue
+    if (item.type === 'reasoning-chunks' && Array.isArray(item.texts)) {
+      text += item.texts.filter((part): part is string => typeof part === 'string').join('')
+    } else if (item.type === 'chunk') {
+      const chunk = recordOf(item.chunk)
+      if (chunk?.type === 'reasoning-delta' && typeof chunk.text === 'string') text += chunk.text
+    }
+  }
+  return text
+}
+
+/** Seed a running view with what the active turn has already completed. */
+function seedProgressFromTurn(
+  events: readonly DshSessionEventLike[],
+  turn: number,
+  progress: PromptProgress,
+): void {
+  let answer: string | undefined
+  let reasoning = ''
+  for (const event of events) {
+    if (event.type !== 'assistant/message' || turnNumberOf(event) !== turn) continue
+    const text = assistantTextFromEvent(event)
+    if (text !== undefined) answer = text
+    reasoning += reasoningFromStream(recordOf(event.data)?.stream)
+  }
+  if (answer !== undefined) progress.answer = answer
+  if (reasoning.length > 0) progress.reasoning = reasoning
 }
 
 function summaryFromArguments(value: unknown): string | undefined {
@@ -756,6 +853,137 @@ export class DshAgentRuntime implements AgentRuntime {
   getLiveAgent(sessionId: string): RoutedAgent | undefined {
     const raw = this.agents.get(sessionId)
     return raw === undefined ? undefined : this.asRoutedAgent(raw)
+  }
+
+  /**
+   * Follow the turn that is already running on a live agent (for example a
+   * Desktop-started main-session task) without submitting any new prompt.
+   * Returns undefined when the agent is idle, has no visible active turn, or
+   * exposes no live event context.
+   */
+  observeRunning(agent: RoutedAgent, observer?: PromptObserver): RunningWatch | undefined {
+    const raw = this.rawOf(agent)
+    if (raw.status !== 'running' || raw.ctx === undefined) return undefined
+    const initialEvents = raw.session.snapshotEvents()
+    const active = activeTurnFromEvents(initialEvents)
+    if (active === undefined) return undefined
+    const { turn, startSeq } = active
+
+    const tools = new Map<string, ToolCallView>()
+    syncProgressTools(initialEvents, startSeq - 1, turn, tools)
+    const progress: PromptProgress = { answer: '', reasoning: '', tools: [...tools.values()] }
+    const todos = latestTodoList(initialEvents, -1)
+    if (todos !== undefined) progress.todos = todos
+    seedProgressFromTurn(initialEvents, turn, progress)
+
+    let settled = false
+    let streamTurn: number | undefined
+    const disposers: Array<() => void> = []
+    let resolveDone!: (outcome: PromptOutcome) => void
+    const done = new Promise<PromptOutcome>((resolve) => { resolveDone = resolve })
+    const disposeListeners = (): void => {
+      for (const dispose of disposers.splice(0)) {
+        try { dispose() } catch { /* listener disposal must not mask the turn end */ }
+      }
+    }
+    const finish = (): void => {
+      if (settled) return
+      settled = true
+      disposeListeners()
+      resolveDone(turnOutcomeForTurn(raw.session.snapshotEvents(), turn))
+    }
+    const stop = (): void => {
+      if (settled) return
+      settled = true
+      disposeListeners()
+      resolveDone({ kind: 'cancelled', reason: 'watch-stopped' })
+    }
+    const emit = (): void => {
+      if (settled) return
+      observer?.onUpdate?.({
+        answer: progress.answer,
+        reasoning: progress.reasoning,
+        tools: [...tools.values()],
+        ...(progress.todos === undefined ? {} : { todos: progress.todos }),
+      })
+    }
+
+    const eventDisposer = raw.ctx.on('session/event', (sessionArg: unknown, eventArg: unknown) => {
+      if (settled) return
+      const appended = recordOf(eventArg) ?? recordOf(sessionArg)
+      if (appended === undefined) return
+      const event = appended as unknown as DshSessionEventLike
+      if (typeof event.seq !== 'number' || typeof event.type !== 'string') return
+      const eventTurn = turnNumberOf(event)
+      if (event.type === 'turn/end' && eventTurn === turn) {
+        finish()
+        return
+      }
+      if (eventTurn !== turn) return
+      if (event.type === 'tool/call' || event.type === 'tool/result') {
+        syncProgressTools([event], -1, turn, tools)
+        progress.tools = [...tools.values()]
+        emit()
+      } else if (event.type === 'todo/write') {
+        const updated = latestTodoList([event], -1)
+        if (updated !== undefined) progress.todos = updated
+        emit()
+      }
+    })
+    if (typeof eventDisposer === 'function') disposers.push(eventDisposer as () => void)
+
+    const streamDisposer = raw.ctx.on('agent/assistant-stream', (payload: unknown) => {
+      if (settled) return
+      const frame = recordOf(recordOf(payload)?.frame)
+      if (frame === undefined) return
+      if (frame.type === 'start') {
+        streamTurn = typeof frame.turn === 'number' ? frame.turn : undefined
+        return
+      }
+      if (frame.type === 'end') {
+        if (streamTurn === turn) streamTurn = undefined
+        return
+      }
+      if (frame.type !== 'chunk') return
+      const frameTurn = typeof frame.turn === 'number' ? frame.turn : streamTurn
+      if (frameTurn !== turn) return
+      const chunk = recordOf(frame.chunk)
+      if (chunk === undefined) return
+      if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+        progress.answer += chunk.text
+      } else if (chunk.type === 'reasoning-delta' && typeof chunk.text === 'string') {
+        progress.reasoning += chunk.text
+      } else if (chunk.type === 'tool-call-delta' && typeof chunk.id === 'string') {
+        const previous = tools.get(chunk.id)
+        const rawArguments = `${previous?.summary ?? ''}${typeof chunk.argumentsDelta === 'string' ? chunk.argumentsDelta : ''}`
+        const summary = summaryFromArguments(rawArguments)
+        tools.set(chunk.id, {
+          id: chunk.id,
+          name: typeof chunk.name === 'string' && chunk.name.length > 0 ? chunk.name : previous?.name ?? 'tool',
+          status: 'running',
+          ...(summary === undefined ? {} : { summary }),
+        })
+      }
+      const current = raw.session.snapshotEvents()
+      syncProgressTools(current, startSeq - 1, turn, tools)
+      progress.tools = [...tools.values()]
+      const updatedTodos = latestTodoList(current, -1)
+      if (updatedTodos !== undefined) progress.todos = updatedTodos
+      emit()
+    })
+    if (typeof streamDisposer === 'function') disposers.push(streamDisposer as () => void)
+
+    return {
+      initial: {
+        answer: progress.answer,
+        reasoning: progress.reasoning,
+        tools: [...progress.tools],
+        ...(progress.todos === undefined ? {} : { todos: progress.todos }),
+      },
+      ...(active.startedAt === undefined ? {} : { startedAt: active.startedAt }),
+      done,
+      stop,
+    }
   }
 
   async prompt(

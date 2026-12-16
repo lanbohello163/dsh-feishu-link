@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { mkdtemp, mkdir, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { SessionRouter, type AgentRuntime, type PromptObserver, type PromptProgress, type RoutedAgent } from '../src/router/session-router.js'
+import { SessionRouter, type AgentRuntime, type PromptObserver, type PromptProgress, type RoutedAgent, type RunningWatch } from '../src/router/session-router.js'
 import { WorkspacePolicy } from '../src/router/workspace-policy.js'
 import { TaskManager } from '../src/tasks/task-manager.js'
 import { FeishuTaskSync } from '../src/tasks/feishu-task-sync.js'
@@ -38,6 +38,7 @@ class FakeRuntime implements AgentRuntime {
   promptCalls: Array<{ agentId: string; text: string; context: { chatId: string; messageId: string } }> = []
   promptHandler?: (agent: RoutedAgent, text: string, observer?: PromptObserver) => Promise<PromptOutcome> | PromptOutcome
   cancelled: string[] = []
+  steers: Array<{ agentId: string; text: string }> = []
   workspaces: WorkspaceSummary[] = []
   sessions: SessionSummary[] = []
   skills: AgentSkillSummary[] = []
@@ -82,7 +83,7 @@ class FakeRuntime implements AgentRuntime {
     this.promptCalls.push({ agentId: agent.id, text, context })
     return await (this.promptHandler?.(agent, text, observer) ?? { kind: 'completed', text: `echo:${text}` })
   }
-  async steer(): Promise<void> {}
+  async steer(agent: RoutedAgent, text: string): Promise<void> { this.steers.push({ agentId: agent.id, text }) }
   async cancel(agent: RoutedAgent): Promise<void> { this.cancelled.push(agent.id) }
   async selectModel(): Promise<void> {}
   async listSessions() { return this.sessions }
@@ -95,6 +96,10 @@ class FakeRuntime implements AgentRuntime {
     this.teamCalls.push({ agentId: agent.id, enabled })
     this.teamEnabled = enabled
     return enabled
+  }
+  observeHandler?: (agent: RoutedAgent, observer?: PromptObserver) => RunningWatch | undefined
+  observeRunning(agent: RoutedAgent, observer?: PromptObserver): RunningWatch | undefined {
+    return this.observeHandler?.(agent, observer)
   }
 }
 
@@ -117,7 +122,10 @@ class RichMessaging {
   }
   async patchCard(messageId: string, card: Record<string, unknown>) { this.patches.push({ messageId, card }) }
   async sendTextToChat(chatId: string, text: string) { this.chats.push({ chatId, text }) }
-  async sendCardToChat(chatId: string, card: Record<string, unknown>) { this.cards.push({ chatId, card }) }
+  async sendCardToChat(chatId: string, card: Record<string, unknown>) {
+    this.cards.push({ chatId, card })
+    return `om_chat_card_${this.cards.length}`
+  }
   async sendFile(messageId: string, content: Buffer, fileName: string) {
     this.files.push({ messageId, fileName, buffer: content })
   }
@@ -523,6 +531,107 @@ describe('SessionRouter M2 streaming and media', () => {
     const listing = JSON.stringify(messaging.replyCards.at(-1)!.card)
     expect(listing).toContain('member-old')
     expect(listing).not.toContain('legacy-newer')
+  })
+
+  it('streams feedback for a session that is already running in DSH when switched to it', async () => {
+    const store = new Map<string, BindingRecord>()
+    const { router, runtime, messaging } = setup(store)
+    runtime.workspaces = [{ id: 'ws_root', title: 'root-project', path: root }]
+    const agent = runtime.seed()
+    ;(agent as unknown as { status: 'idle' | 'running' }).status = 'running'
+    runtime.sessions = [
+      { sessionId: agent.id, title: 'Running in Desktop', workspaceId: 'ws_root', cwd: root, updatedAt: 100, running: true },
+    ]
+    const done = deferred<PromptOutcome>()
+    let observer: PromptObserver | undefined
+    let stopCalls = 0
+    runtime.observeHandler = (_agent, value) => {
+      observer = value
+      return {
+        initial: {
+          answer: '已完成的步骤',
+          reasoning: '已有的思考',
+          tools: [{ id: 't1', name: 'bash', status: 'running', summary: 'ls' }],
+        },
+        startedAt: 100,
+        done: done.promise,
+        stop: () => { stopCalls++ },
+      }
+    }
+
+    await router.handleMessage(message('om_use_running', `/use ${agent.id}`))
+    await until(() => messaging.cards.length === 1)
+    expect(messaging.cards[0]!.chatId).toBe('chat-1')
+    expect(JSON.stringify(messaging.cards[0]!.card)).toContain('正在同步此会话在 DSH 中运行中的任务')
+    expect(JSON.stringify(messaging.cards[0]!.card)).toContain('已完成的步骤')
+
+    observer?.onUpdate?.({
+      answer: '新的进度',
+      reasoning: '新的思考',
+      tools: [{ id: 't2', name: 'pwsh', status: 'running' }],
+    })
+    await until(() => JSON.stringify(messaging.patches.at(-1)?.card ?? {}).includes('新的进度'))
+    expect(JSON.stringify(messaging.patches.at(-1)!.card)).toContain('新的思考')
+
+    done.resolve({ kind: 'completed', text: '桌面任务的最终答复' })
+    await until(() => JSON.stringify(messaging.patches.at(-1)?.card ?? {}).includes('桌面任务的最终答复'))
+    expect(JSON.stringify(messaging.patches.at(-1)!.card)).toContain('已完成')
+    expect(runtime.promptCalls).toHaveLength(0)
+    expect(stopCalls).toBe(0)
+  })
+
+  it('stops following the previous session when switching away, without cancelling it', async () => {
+    const store = new Map<string, BindingRecord>()
+    const { router, runtime, messaging } = setup(store)
+    runtime.workspaces = [{ id: 'ws_root', title: 'root-project', path: root }]
+    const running = runtime.seed()
+    ;(running as unknown as { status: 'idle' | 'running' }).status = 'running'
+    const idle = runtime.seed()
+    runtime.sessions = [
+      { sessionId: running.id, title: 'Running in Desktop', workspaceId: 'ws_root', cwd: root, updatedAt: 100, running: true },
+      { sessionId: idle.id, title: 'Idle', workspaceId: 'ws_root', cwd: root, updatedAt: 50, running: false },
+    ]
+    const done = deferred<PromptOutcome>()
+    let stopCalls = 0
+    runtime.observeHandler = (_agent, _observer) => ({
+      initial: { answer: '', reasoning: '', tools: [] },
+      done: done.promise,
+      stop: () => { stopCalls++; done.resolve({ kind: 'cancelled', reason: 'watch-stopped' }) },
+    })
+
+    await router.handleMessage(message('om_use_running', `/use ${running.id}`))
+    await until(() => messaging.cards.length === 1)
+    await router.handleMessage(message('om_use_idle', `/use ${idle.id}`))
+    expect(stopCalls).toBe(1)
+    await until(() => JSON.stringify(messaging.patches.at(-1)?.card ?? {}).includes('已切换会话，停止同步上一个会话的进度'))
+    expect(messaging.cards).toHaveLength(1)
+    expect(runtime.cancelled).toHaveLength(0)
+  })
+
+  it('/stop and /steer apply to a watched Desktop-run session', async () => {
+    const store = new Map<string, BindingRecord>()
+    const { router, runtime, messaging } = setup(store)
+    runtime.workspaces = [{ id: 'ws_root', title: 'root-project', path: root }]
+    const agent = runtime.seed()
+    ;(agent as unknown as { status: 'idle' | 'running' }).status = 'running'
+    runtime.sessions = [
+      { sessionId: agent.id, title: 'Running in Desktop', workspaceId: 'ws_root', cwd: root, updatedAt: 100, running: true },
+    ]
+    const done = deferred<PromptOutcome>()
+    runtime.observeHandler = () => ({
+      initial: { answer: '', reasoning: '', tools: [] },
+      done: done.promise,
+      stop: () => { done.resolve({ kind: 'cancelled', reason: 'watch-stopped' }) },
+    })
+    await router.handleMessage(message('om_use_running', `/use ${agent.id}`))
+    await until(() => messaging.cards.length === 1)
+
+    await router.handleMessage(message('om_steer_watch', '/steer 加快'))
+    expect(messaging.replies.at(-1)?.text).toContain('已把引导发送给正在运行的任务')
+    expect(runtime.steers).toContainEqual({ agentId: agent.id, text: '加快' })
+    await router.handleMessage(message('om_stop_watch', '/stop'))
+    expect(runtime.cancelled).toContain(agent.id)
+    expect(messaging.replies.at(-1)?.text).toContain('已请求停止当前任务')
   })
 
   it('ingests a user-sent Feishu task: reads details + attachments, writes progress comment, completes it', async () => {

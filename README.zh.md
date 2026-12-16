@@ -22,6 +22,7 @@
 - 支持 `/projects`（`/ws`）、`/new`、`/stop`、`/steer`、`/status`、`/sessions [all]`、`/use`、`/model`、`/cwd`、`/tasks`、`/task`、`/help`。
 - `/new <目录>`、`/cwd <目录>`、`/projects`、`/sessions`、`/use <sessionId>` 与切换按钮使用真实路径校验，阻止 `..` 与符号链接逃逸：`allowedWorkspaces` 为空时允许 `defaultCwd` 及所有已注册项目目录；非空时只允许 `defaultCwd` 与 `allowedWorkspaces` 覆盖范围，列表也只展示允许项目。
 - 任务开始后发送 JSON 2.0 运行中卡片，以默认 400ms 节流合并思考、工具调用和正文增量；卡片含“停止任务”和“新会话”按钮。
+- 在飞书里 `/use`、`/sessions` 或 `/projects` 切换到一个正在 DSH 中运行的会话（例如桌面端主会话已发起回合）时，会自动发一张同步卡片，实时显示已有的回答/思考、工具调用、DSH 任务清单与后续增量，回合结束后卡片给出最终回答；只是观察，不会提交新消息。切换到别的会话时停止同步但不中断 DSH 任务；`/stop`、`/steer` 和卡片「停止任务」对正在观察的桌面端任务同样生效。
 - 图片/文件/富文本附件下载到会话 cwd 的 `.dsh-feishu-inbox/<messageId>/`，以本地路径提示传给 Agent；超过 6000 字符的回答会截断卡片摘要并把完整内容作为 `dsh-reply.md` 文件回复。
 - 对当前绑定会话的 live `agent.ctx` 安装持久 `approval/request` 监听（包括桌面端发起的回合，可通过 `agent/created` 钩子自动挂到后来恢复的同会话 Agent），推送带有“允许一次/拒绝”按钮的审批卡片；按钮必须来自白名单 `open_id`，默认 120s 超时自动拒绝，任务取消时返回 `cancelled` 并更新卡片。配置 `approvalMode`：默认 `feishu-first` 由飞书卡片处理；设为 `race` 时并行监听桌面端 `next()`，忽略 `'unavailable'`，任一端先决策生效；桌面端先点时飞书卡片更新为“已在桌面端处理（已允许/已拒绝）”并移除按钮。
 - 在 Storage Domain 的 `tasks` 表持久化任务记录（短 ID 如 `T-1000`、状态、耗时、请求、摘要/错误），支持 `/tasks` 与 `/task <taskId>`。

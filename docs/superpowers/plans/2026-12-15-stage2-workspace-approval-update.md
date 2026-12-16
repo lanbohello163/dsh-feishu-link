@@ -110,3 +110,21 @@
 - 可行替代：用户在任务中心打开任务 → 分享 → 选择 dsh-feishu 会话（或应用会话 ··· → 任务 → 查看更多 → 选择任务 → 分享），之后即出现在该会话的任务列表；`/task <id>` 已附 AppLink，插件回复里的任务链接可直接打开。
 - 期间创建的 3 条「可见性测试」任务已全部删除（8d1db901…、b2be250d…、82062b13…）；T-1012 及其余任务不受影响。
 - 未改动插件逻辑（仅清理与调研）。
+
+## v9 增量（2026-12-16 20:10）：切换到桌面端运行中的会话时同步反馈
+
+- 现象：DSH 主会话已在运行（桌面端发起），在飞书 `/use` / `/sessions` / `/projects` 切到该会话只收到切换确认，收不到运行中/完成卡片。
+- 根因：`performSessionSwitch` 只更新绑定并挂审批监听，没有订阅该会话已在进行中的 turn；`/stop`、`/steer` 只认 `state.active`（飞书自己发起的 prompt）。
+- 实现：
+  - `DshAgentRuntime.observeRunning(agent, observer?)`：从 `snapshotEvents()` 找未结束的 `turn/start`，用已有事件恢复 tools/todos/answer/reasoning；订阅 `agent/assistant-stream`（增量文本/思考/tool-call-delta）和 `session/event`（tool/call、tool/result、todo/write、turn/end），返回 `{ initial, startedAt, done, stop }`。只读观察，不调用 followup/prompt。事件源订阅均在结束/stop 时释放。
+  - `RunningWatch` 类型 / `AgentRuntime.observeRunning?`；`SessionRouter.startRunningWatch` 在切换成功后对运行中的 agent 启动被动观察：用 `StreamUpdater` + `sendCardToChat` 发 running 卡片（notice「正在同步此会话在 DSH 中运行中的任务」），结束按 completed/cancelled/failed/empty 收尾；无流式时退化为完成后 `sendTextToChat`。
+  - 切换/新建时会 stop 旧 watch（卡片显示「已中断 · 仅停止飞书进度同步，DSH 任务未被中断。」的提示，不取消 DSH turn）；shutdown 同样 stop。`/stop`、`/steer`、`handleCardStop` 找不到 `state.active` 时回退到 runningWatches 的 agent，所以对桌面端运行中的任务同样生效。
+  - 在 `performSessionSwitch`、`handleWorkspaceSwitch`（自动绑定最新会话）、`createBoundAgent` 等绑定变更处接入 stop/start。
+- 测试：新增 `observeRunning` 三条单测（初始恢复/流式/完成、stop 不取消、idle 返回 undefined）与 router 三条（切换运行中会话的卡片流、切走停止但不取消、watched session 的 /stop /steer）；全量 **28 文件 / 275 测试通过**，typecheck/build 通过。
+- 实机：用飞书 `/use session-e382981d-…`（当前正在运行的主会话）触发 → 收到「✅ 已切换」+「DSH · 运行中」卡片（notice），卡片 message update_time 随后变化（说明流式 patch 正常）；再 `/use` 回原绑定 → 卡片变为「DSH · 已中断」并写停止同步提示，未取消 DSH 任务。绑定已还原为 session-7c346999-…。
+
+### 发布 / 仓库维护（2026-12-16 晚）
+
+- 包已改名为 `dsh-feishu-link`（用户提交 f3a22f2），补 MIT LICENSE、repository/homepage/bugs/keywords/author 元数据与安装文档（f46490e）；npm 0.1.0 已发布（`npm view dsh-feishu-link` → latest 0.1.0，license MIT；含 0.0.0-stage 占位版本）。
+- desktop profile 依赖/bundles/cordis.patch 已从 `dsh-feishu-bridge` 改为 `dsh-feishu-link`，pnpm install + set_bundle 载入，entry active，`/status` 验证 connected。
+- 上架 PR（awesome-dsh-plugin）待仓库满 1 天后（2026-12-17 15:27 CST 之后）提交；包名/元数据已就绪。

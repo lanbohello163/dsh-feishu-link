@@ -888,3 +888,108 @@ describe('DshAgentRuntime', () => {
     ])
   })
 })
+
+describe('observeRunning', () => {
+  const timed = (
+    seq: number,
+    type: string,
+    data: Record<string, unknown> = {},
+    time = 1_000 + seq,
+  ) => ({ ...event(seq, type, data), time })
+
+  function runningAgent(): FakeRawAgent {
+    const raw = new FakeRawAgent('session-running', 'C:\\work', [
+      timed(0, 'turn/start', { turn: 1 }, 500),
+      timed(1, 'turn/end', { turn: 1, reason: { kind: 'completed' } }, 600),
+      timed(2, 'turn/start', { turn: 2 }, 7_000),
+      timed(3, 'user/message', { id: 'u-desktop' }, 7_001),
+      timed(4, 'assistant/message', {
+        turn: 2, step: 1,
+        message: { role: 'assistant', content: [{ type: 'text', text: '先看一下现状' }] },
+        stream: [
+          { type: 'reasoning-chunks', time0: 1, index: 0, dt: [], texts: ['先分析'] },
+          { type: 'text-chunks', time0: 2, index: 1, dt: [], texts: ['先看一下现状'] },
+        ],
+      }, 7_100),
+      timed(5, 'tool/call', { turn: 2, step: 1, callId: 'c1', name: 'bash', arguments: '{"cmd":"ls"}' }, 7_200),
+      timed(6, 'todo/write', {
+        todos: [
+          { content: '梳理现状', status: 'completed' },
+          { content: '改代码', status: 'in_progress' },
+          { content: '跑测试', status: 'pending' },
+        ],
+      }, 7_300),
+    ])
+    raw.status = 'running'
+    return raw
+  }
+
+  it('follows an already-running turn from its existing history through live chunks to its outcome', async () => {
+    const agents = new FakeAgentsPort()
+    const raw = runningAgent()
+    agents.live.set(raw.id, raw)
+    const runtime = new DshAgentRuntime({ agents })
+    const agent = runtime.asRoutedAgent(raw)
+    const updates: Array<{ answer: string; reasoning: string; tools: unknown[] }> = []
+    const watch = runtime.observeRunning(agent, { onUpdate: snapshot => { updates.push(snapshot) } })
+    expect(watch).toBeDefined()
+    expect(watch!.startedAt).toBe(7_000)
+    expect(watch!.initial).toMatchObject({
+      answer: '先看一下现状',
+      reasoning: '先分析',
+      tools: [{ id: 'c1', name: 'bash', status: 'running' }],
+      todos: [
+        { content: '梳理现状', status: 'completed' },
+        { content: '改代码', status: 'in_progress' },
+        { content: '跑测试', status: 'pending' },
+      ],
+    })
+
+    raw.emit('agent/assistant-stream', {
+      agent: raw,
+      frame: { type: 'start', attemptId: 'a2', revision: 1, turn: 2, step: 2 },
+    })
+    raw.emit('agent/assistant-stream', {
+      agent: raw,
+      frame: { type: 'chunk', attemptId: 'a2', revision: 1, index: 0, time: 1, chunk: { type: 'reasoning-delta', text: '再想想' } },
+    })
+    raw.emit('agent/assistant-stream', {
+      agent: raw,
+      frame: { type: 'chunk', attemptId: 'a2', revision: 1, index: 1, time: 2, chunk: { type: 'text-delta', text: '新结论' } },
+    })
+    expect(updates.at(-1)).toMatchObject({ answer: '先看一下现状新结论', reasoning: '先分析再想想' })
+    expect(raw.followups).toHaveLength(0)
+
+    const finalMessage = timed(7, 'assistant/message', {
+      turn: 2, step: 2,
+      message: { role: 'assistant', content: [{ type: 'text', text: '最终答复' }] },
+    })
+    const ended = timed(8, 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+    raw.events.push(finalMessage, ended)
+    raw.emit('session/event', raw.session, ended)
+    await expect(watch!.done).resolves.toEqual({ kind: 'completed', text: '最终答复' })
+    expect(raw.listeners.get('session/event')?.size ?? 0).toBe(0)
+    expect(raw.listeners.get('agent/assistant-stream')?.size ?? 0).toBe(0)
+  })
+
+  it('stops following on stop() without cancelling the DSH turn', async () => {
+    const agents = new FakeAgentsPort()
+    const raw = runningAgent()
+    agents.live.set(raw.id, raw)
+    const runtime = new DshAgentRuntime({ agents })
+    const watch = runtime.observeRunning(runtime.asRoutedAgent(raw))
+    expect(watch).toBeDefined()
+    watch!.stop()
+    await expect(watch!.done).resolves.toEqual({ kind: 'cancelled', reason: 'watch-stopped' })
+    expect(raw.cancels).toHaveLength(0)
+    expect(raw.listeners.get('session/event')?.size ?? 0).toBe(0)
+  })
+
+  it('returns undefined for an idle agent', () => {
+    const agents = new FakeAgentsPort()
+    const raw = new FakeRawAgent('session-idle', 'C:\\work')
+    agents.live.set(raw.id, raw)
+    const runtime = new DshAgentRuntime({ agents })
+    expect(runtime.observeRunning(runtime.asRoutedAgent(raw))).toBeUndefined()
+  })
+})

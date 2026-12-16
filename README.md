@@ -1,5 +1,7 @@
 # dsh-feishu-bridge
 
+English | [中文](README.zh.md)
+
 A DeepSeek Harness (DSH) Host plugin that bridges **Feishu China one-to-one chats** and local DSH agents over Feishu's outbound WebSocket long connection. No public IP, domain, or tunnel is required.
 
 ## Features

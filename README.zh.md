@@ -1,5 +1,7 @@
 # dsh-feishu-bridge
 
+[English](README.md) | 中文
+
 面向 DeepSeek Harness（DSH）的飞书桥接宿主插件。它通过飞书**国内版**的出站 WebSocket 长连接，把飞书单聊与本地 DSH Agent 连接起来，**不需要公网 IP、域名或内网穿透**。
 
 支持飞书长连接单聊、跨项目与多轮会话、流式卡片、附件收发、交互式工具审批、DSH 自动化通知、飞书任务双向同步以及可视化配置页。

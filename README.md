@@ -2,7 +2,7 @@
 
 A DeepSeek Harness (DSH) Host plugin that bridges **Feishu China one-to-one chats** and local DSH agents over Feishu's outbound WebSocket long connection. No public IP, domain, or tunnel is required.
 
-## What is included (M1 + M2 + M3)
+## Features
 
 - Feishu `im.message.receive_v1` over the official `@larksuiteoapi/node-sdk` long connection, using the Feishu China domain.
 - Allowlist by `open_id`; an empty `allowUsers` denies every sender and logs the visitor's `open_id` so it can be added safely.
@@ -25,8 +25,6 @@ A DeepSeek Harness (DSH) Host plugin that bridges **Feishu China one-to-one chat
 - Proactive task summary card after a bridge task runs at least 30 seconds and finishes done/failed (even if the user switched away from the chat).
 - Cordis service `ctx.feishuBridge.sendMessage(targetChatId, content)` for other plugins/schedules to push a Feishu text message.
 - Card patch retries on Feishu rate-limit/429 responses with 500ms → 1s → 2s exponential backoff; WebSocket reconnect states remain logged.
-
-Group chats and npm/plugin-market publication remain outside this milestone (publication was intentionally deferred).
 
 ## Requirements
 
@@ -96,18 +94,16 @@ pnpm build
 
 The built package entry is `lib/index.js` with declarations under `lib/types/`. The bundle patch inserts row `feishu-bridge` with package name `dsh-feishu-bridge`.
 
-## Known M3 limits
-
-## v3 additions (pinned console / automation / Feishu tasks / settings page / pairing)
+## Additional features
 
 - **Pinned "DSH Console" card**: `pinConsole` (default `true`). Sent and pinned after the first binding/next message; shows project, session title, cwd, model, run state, connection state, with buttons for Switch project / Switch session / New session / Stop task / Refresh. Patched with a 300ms debounce only on binding changes, `agent/status` transitions, approval enter/leave, `/model`, and connection-state changes (no polling). If the user unpins it or the card cannot be patched, it is rebuilt and re-pinned; when pinning is forbidden it degrades to patching the existing card. `consoleMessageId` is persisted in the binding and preserved across project/session switches.
 - **Callback protocol**: card buttons use `action.value.type` (`project:list`, `project:switch`, `project:sessions`, `project:new`, `session:list`, `session:use`, `session:new`, `task:stop`, `approval:decide`, `console:refresh`). The parser still accepts legacy `action`-named cards and normalizes them.
 - **Temporary approval pin**: approval cards are pinned while pending and unpinned on any terminal outcome (allow/reject/timeout/cancel/desktop win/dispose). Pin failures only log a warning.
 - **DSH automation notifications**: root-level `session/event` recognizes `[SCHEDULE REMINDER]` / `[SCHEDULE REMINDER BATCH]` deliveries (never `[SCHEDULE CHANGE]`) and sends a summary card when the turn ends; `goal/changed` complete/block events and `ctx.jobs.events.subscribe({owners:'all'})` settled events are pushed too (ignoring teardown and unowned jobs). Feishu-originated turns already streamed to the chat are not duplicated. Delivery keys are persisted in the `deliveries` Storage Domain table. Only bound sessions notify.
 - **Feishu Task v2 sync** (off by default): with `syncMutationTasks: true`, Feishu-originated tasks that use a tool listed in `mutationToolNames` (default `['bash','pwsh','write','edit','apply_patch']`) are mirrored to Feishu Tasks with the sender as assignee and optional `feishuTaskListGuid`; completion sets `completed_at`, failures/cancellations only update the description; at most `feishuTaskMaxCompleted` (default 20) completed synced tasks are kept and older ones are deleted. Requires `task:task:write` / `task:task:read`.
-- **Bidirectional Feishu Task v2 (design update 2026-12-16)**: the same `syncMutationTasks` switch controls both directions (default `false`). Forward: on the first tool matching `mutationToolNames`, lazily create a task (`origin:'plugin'`) and post a “🤖 DSH 正在处理” comment; on success write duration + summary comment and `completed_at`, on failure/cancel keep it open and comment the reason; Top-N cleanup covers both plugin-created and user-origin completed tasks, never touches running/failed tasks, and logs + skips a 403 delete. Reverse: a user-sent Feishu task AppLink (`todo/detail?guid=…`) or task card message (`todo` / `interactive` carrying a task GUID) loads the title/description and all attachments into the current session's `.dsh-feishu-inbox/<messageId>/`, writes progress comments, and completes the task with a summary comment. A 403 is answered with “ask the owner/follower to add the bot” guidance. Requires `task:task:write` / `task:task:read`.
+- **Bidirectional Feishu Task v2**: the same `syncMutationTasks` switch controls both directions (default `false`). Forward: on the first tool matching `mutationToolNames`, lazily create a task (`origin:'plugin'`) and post a “🤖 DSH 正在处理” comment; on success write duration + summary comment and `completed_at`, on failure/cancel keep it open and comment the reason; Top-N cleanup covers both plugin-created and user-origin completed tasks, never touches running/failed tasks, and logs + skips a 403 delete. Reverse: a user-sent Feishu task AppLink (`todo/detail?guid=…`) or task card message (`todo` / `interactive` carrying a task GUID) loads the title/description and all attachments into the current session's `.dsh-feishu-inbox/<messageId>/`, writes progress comments, and completes the task with a summary comment. A 403 is answered with “ask the owner/follower to add the bot” guidance. Requires `task:task:write` / `task:task:read`.
 - The settings page now also exposes the Task v2 section (`syncMutationTasks`, `mutationToolNames`, `feishuTaskListGuid`, `feishuTaskMaxCompleted`) and `pinConsole`.
-- **Skills commands (design update 2026-12-16)**: `/skills` lists the current project/session's user-invocable skills as a card using `ctx.sessionSkillCatalog.list({sessionId})` (falls back to `ctx.skills.list({cwd})`, keeping only `invocation.userInvocable`) with name, description and whenToUse. `/skill <name> [request]` validates the name and then enqueues a native DSH prompt `/name request` as a normal user message, so `dsh-tool-skill` injects the skill instructions; an unknown skill is reported without calling the Agent. **Unknown slash commands** (`/goal`, `/compact`, `/plan`, custom skill tokens…) are no longer rejected: they pass through unchanged to the current DSH session as ordinary prompt text.
+- **Skills commands**: `/skills` lists the current project/session's user-invocable skills as a card using `ctx.sessionSkillCatalog.list({sessionId})` (falls back to `ctx.skills.list({cwd})`, keeping only `invocation.userInvocable`) with name, description and whenToUse. `/skill <name> [request]` validates the name and then enqueues a native DSH prompt `/name request` as a normal user message, so `dsh-tool-skill` injects the skill instructions; an unknown skill is reported without calling the Agent. **Unknown slash commands** (`/goal`, `/compact`, `/plan`, custom skill tokens…) are no longer rejected: they pass through unchanged to the current DSH session as ordinary prompt text.
 - **Skill shortcuts**: each skill in the `/skills` card has a **Use this skill** button (`skill:use` callback). Clicking it remembers the skill and asks for the requirement; the next message is sent as `/skill-name <requirement>`. Send `/cancel` to clear the pending skill. `/skill` also accepts a **unique prefix** (e.g. `/s dev …` → `/dev-test-accept …`); ambiguous prefixes reply with candidates. `/s` is a short alias for `/skill`.
 - **DSH todo list on task cards**: the latest `todo_write` / `todo/write` snapshot is rendered on the streaming card with `✅ completed / 🔄 in_progress / ⬜ pending` and a completion count.
 - **`ask_user_question` answered from Feishu**: a prepended root listener on `user-questions/request` renders questions as Feishu card buttons (single-select, multi-select with per-question submit, custom text via “other…”, skip). Questions without options consume the next plain message as the answer (`/cancel` skips). The answer is returned through the waterfall; abort or plugin unload cancels the card and releases the wait.
@@ -117,13 +113,11 @@ The built package entry is `lib/index.js` with declarations under `lib/types/`. 
 - **`/pair` pairing**: six digits, five-minute TTL, single use, invalidated after five wrong attempts. While a code is active a non-whitelisted sender may only send `/pair <code>`; success adds the user to the dynamic allowlist and persists to `paired_users` (unbinding reverts to static `allowUsers`).
 - **New Storage Domain tables**: `paired_users`, `deliveries`; `bindings.consoleMessageId`; `tasks.mutated` / `feishuTaskGuid`.
 - **New config fields**: `pinConsole`, `syncMutationTasks`, `mutationToolNames`, `feishuTaskListGuid`, `feishuTaskMaxCompleted` (plus internal `configRevision`).
-- Npm / market publication is intentionally still **not** performed.
 
-## Known M3 limits
+## Known limitations
 
 - Group chats are not supported.
 - Streaming cards are patch-throttled, not Feishu native token-by-token streaming mode; very fast deltas are coalesced by design.
 - Arbitrary Agent-produced images/files are not auto-discovered from tool output. Long final answers are automatically uploaded; the transport exposes image/file upload helpers for later proactive media work.
-- Npm / plugin-market publication is intentionally not performed in this milestone.
 - Proactive summary cards are sent for done/failed tasks whose duration reaches 30 seconds; ordinary task results are shown in the streaming card.
 - Deduplication is in memory and lasts ten minutes; after a DSH restart Feishu may redeliver recent events, but the persisted chat binding still recovers the original session.

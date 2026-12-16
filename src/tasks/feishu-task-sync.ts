@@ -135,7 +135,7 @@ export class FeishuTaskSync {
       const created = await this.api.createTask({
         summary: `DSH · ${truncate(input.prompt.replace(/\s+/g, ' ').trim() || '修改类任务', 80)}`,
         description: [
-          '由 dsh-feishu-bridge 自动同步的 DSH 任务。',
+          '由 dsh-feishu-link 自动同步的 DSH 任务。',
           `任务：${input.taskId}`,
           `会话：${input.sessionId}`,
           `请求：${truncate(input.prompt, 1_000)}`,
@@ -179,7 +179,7 @@ export class FeishuTaskSync {
       await this.api.updateTask(record.feishuTaskGuid, {
         ...(completedAt === undefined ? {} : { completedAt }),
         description: [
-          '由 dsh-feishu-bridge 自动同步的 DSH 任务。',
+          '由 dsh-feishu-link 自动同步的 DSH 任务。',
           `任务：${taskId}`,
           `会话：${record.sessionId}`,
           `请求：${truncate(record.prompt, 1_000)}`,

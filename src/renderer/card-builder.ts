@@ -419,7 +419,7 @@ export function buildHelpCard(): CardObject {
     config: { wide_screen_mode: true },
     header: {
       template: 'blue',
-      title: { tag: 'plain_text', content: 'dsh-feishu-bridge · 指令帮助' },
+      title: { tag: 'plain_text', content: 'dsh-feishu-link · 指令帮助' },
     },
     body: {
       elements: [

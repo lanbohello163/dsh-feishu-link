@@ -1,4 +1,4 @@
-# dsh-feishu-bridge
+# dsh-feishu-link
 
 English | [中文](README.zh.md)
 
@@ -94,7 +94,7 @@ pnpm typecheck
 pnpm build
 ```
 
-The built package entry is `lib/index.js` with declarations under `lib/types/`. The bundle patch inserts row `feishu-bridge` with package name `dsh-feishu-bridge`.
+The built package entry is `lib/index.js` with declarations under `lib/types/`. The bundle patch inserts row `feishu-bridge` with package name `dsh-feishu-link`.
 
 ## Additional features
 
@@ -111,7 +111,7 @@ The built package entry is `lib/index.js` with declarations under `lib/types/`. 
 - **`ask_user_question` answered from Feishu**: a prepended root listener on `user-questions/request` renders questions as Feishu card buttons (single-select, multi-select with per-question submit, custom text via “other…”, skip). Questions without options consume the next plain message as the answer (`/cancel` skips). The answer is returned through the waterfall; abort or plugin unload cancels the card and releases the wait.
 - **`/team [on|off]`**: read or toggle the current session's agent-team collaboration mode (`ctx.agentTeams.setEnabled`; persisted as `team/mode` for that session). Same switch as Desktop's “use agent teams” in the model/reasoning menu; new sessions default to off, so send `/team on` after `/new` from Feishu.
 - Task completion write-back now runs before the optional long-task summary notification; on startup terminal synced tasks without a completion marker are reconciled (comment + completed_at retried) using their recorded `finishedAt`. `/task <id>` includes the Feishu Task AppLink when linked.
-- **Bundle settings page**: the client entry `./client` registers `plugins.bundle.config` (key `dsh-feishu-bridge`). It edits App ID, writes App Secret through `ctx.credentials` reference `appSecretEnv` (default `FEISHU_APP_SECRET`) so the YAML keeps only the reference, shows live connection status, edits `defaultCwd`, `allowedWorkspaces`, `streaming`, `approvalMode`, `approvalTimeoutSec`, generates a six-digit pairing code with countdown/copy, lists paired users, and unbinds them. Saves go through `configEditor.edit` (the internal `configRevision` field forces a reload even when only the secret changed). Without a credentials service only the reference name is editable.
+- **Bundle settings page**: the client entry `./client` registers `plugins.bundle.config` (key `dsh-feishu-link`). It edits App ID, writes App Secret through `ctx.credentials` reference `appSecretEnv` (default `FEISHU_APP_SECRET`) so the YAML keeps only the reference, shows live connection status, edits `defaultCwd`, `allowedWorkspaces`, `streaming`, `approvalMode`, `approvalTimeoutSec`, generates a six-digit pairing code with countdown/copy, lists paired users, and unbinds them. Saves go through `configEditor.edit` (the internal `configRevision` field forces a reload even when only the secret changed). Without a credentials service only the reference name is editable.
 - **`/pair` pairing**: six digits, five-minute TTL, single use, invalidated after five wrong attempts. While a code is active a non-whitelisted sender may only send `/pair <code>`; success adds the user to the dynamic allowlist and persists to `paired_users` (unbinding reverts to static `allowUsers`).
 - **New Storage Domain tables**: `paired_users`, `deliveries`; `bindings.consoleMessageId`; `tasks.mutated` / `feishuTaskGuid`.
 - **New config fields**: `pinConsole`, `syncMutationTasks`, `mutationToolNames`, `feishuTaskListGuid`, `feishuTaskMaxCompleted` (plus internal `configRevision`).

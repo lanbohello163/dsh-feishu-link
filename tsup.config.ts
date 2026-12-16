@@ -1,6 +1,6 @@
 import { defineConfig } from 'tsup'
 
-const CLIENT_LOADER_BANNER = "window.__ModuleLoader__.load({id:'dsh-feishu-bridge',factory(require){var module={exports:{}};var exports=module.exports;"
+const CLIENT_LOADER_BANNER = "window.__ModuleLoader__.load({id:'dsh-feishu-link',factory(require){var module={exports:{}};var exports=module.exports;"
 const CLIENT_LOADER_FOOTER = 'return module.exports;}});'
 
 export default defineConfig([

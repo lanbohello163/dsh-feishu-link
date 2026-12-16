@@ -1,5 +1,5 @@
 {
-  "name": "dsh-feishu-bridge",
+  "name": "dsh-feishu-link",
   "version": "0.1.0",
   "description": "Chat with DeepSeek Harness from Feishu direct messages: streaming replies, tool approvals, questions, skills, tasks, and agent teams over an outbound WebSocket.",
   "type": "module",

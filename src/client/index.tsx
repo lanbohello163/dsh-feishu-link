@@ -107,7 +107,7 @@ export function apply(ctx: any): void {
 
   ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
     name: 'plugins.bundle.config',
-    key: 'dsh-feishu-bridge',
+    key: 'dsh-feishu-link',
     inject: () => ({ load, save, generatePairing, listPaired, unpair }),
   }, ConfigurationPage))
 }

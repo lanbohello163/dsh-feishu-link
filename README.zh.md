@@ -1,4 +1,4 @@
-# dsh-feishu-bridge
+# dsh-feishu-link
 
 [English](README.md) | 中文
 
@@ -134,7 +134,7 @@ $env:FEISHU_APP_SECRET = "你的 App Secret"
 - **`ask_user_question` 飞书回答**：桥接在绑定会话上以 prepend 监听 `user-questions/request`，把问题选项显示为飞书卡片按钮。支持单选、多选（勾选后「提交此题」）、「其他…」自定义文字与跳过；无选项的问题自动捕获下一条普通文本作为答案（`/cancel` 跳过）。回答通过 waterfall 返回 DSH，工具继续执行；`signal` 中止或插件卸载时卡片会标记已取消并结束等待。
 - **`/team [on|off]`**：查看或切换当前会话的智能体团队协作模式（调用 `ctx.agentTeams.setEnabled`，写入本会话 `team/mode`，随会话持久化）。`/team` 无参数显示当前状态；等于桌面的「模型与推理等级 → 使用智能体团队」开关，仅影响当前根会话树。新会话默认关闭，需 `/team on` 开启。
 - 任务完成回写现在先于可选的长时间任务汇总通知，避免通知失败/卡住延迟飞书任务完成；启动时会重建未写入完成标记的终态任务（重试评论与 `completed_at`），并用任务原 `finishedAt` 计算耗时。`/task <id>` 若已关联飞书任务会直接附上任务 AppLink。
-- **可视化配置页**：Client 入口 `./client` 通过 `plugins.bundle.config` slot（key=`dsh-feishu-bridge`）渲染；支持 App ID、App Secret 密文输入并保存到 `ctx.credentials` 引用 `appSecretEnv`（默认 `FEISHU_APP_SECRET`），配置 YAML 只保存引用名；状态徽标实时显示连接状态；可编辑 `defaultCwd`、`allowedWorkspaces`、`streaming`、`approvalMode`、`approvalTimeoutSec`；生成 6 位配对码并显示倒计时/复制、列出已绑定用户并一键解绑。保存经 `configEditor.edit` 触发插件重载（`configRevision` 内部字段用于确保仅密钥变更也重载）。无 credentials 服务时只允许编辑引用名。
+- **可视化配置页**：Client 入口 `./client` 通过 `plugins.bundle.config` slot（key=`dsh-feishu-link`）渲染；支持 App ID、App Secret 密文输入并保存到 `ctx.credentials` 引用 `appSecretEnv`（默认 `FEISHU_APP_SECRET`），配置 YAML 只保存引用名；状态徽标实时显示连接状态；可编辑 `defaultCwd`、`allowedWorkspaces`、`streaming`、`approvalMode`、`approvalTimeoutSec`；生成 6 位配对码并显示倒计时/复制、列出已绑定用户并一键解绑。保存经 `configEditor.edit` 触发插件重载（`configRevision` 内部字段用于确保仅密钥变更也重载）。无 credentials 服务时只允许编辑引用名。
 - **`/pair` 配对**：配置页生成 6 位数字配对码（默认 5 分钟、成功一次即失效、连续输错 5 次作废）。配对码激活期间，非白名单用户只能发送 `/pair <code>`；配对成功后自动加入可访问名单并持久化到 `paired_users` 表，可在配置页解绑（解绑后回退到静态 `allowUsers`）。
 - **新增 Storage Domain 表**：`paired_users`、`deliveries`；`bindings` 增加 `consoleMessageId`；`tasks` 增加 `mutated`、`feishuTaskGuid`。
 - **新增配置项**：`pinConsole`、`syncMutationTasks`、`mutationToolNames`、`feishuTaskListGuid`、`feishuTaskMaxCompleted`（以及内部 `configRevision`）。

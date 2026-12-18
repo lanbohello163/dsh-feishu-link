@@ -1,0 +1,67 @@
+import type { Context } from '@deepseek-ai/cordis';
+import { type LarkFeishuTransportOptions } from './connection/feishu-transport.js';
+import type { Config as BridgeConfig } from './config.js';
+import type { MessagingPort } from './router/session-router.js';
+import { type FeishuTaskAttachmentInfo, type FeishuTaskDetail } from './tasks/feishu-task-sync.js';
+import type { ConnectionState, IncomingAttachment } from './types.js';
+export { Config } from './config.js';
+export { createBridge } from './bridge/bridge.js';
+export { buildApprovalCard, buildTaskCard } from './renderer/card-builder.js';
+export declare const name = "feishu-bridge";
+export declare const inject: string[];
+export interface FeishuTransportAdapter extends MessagingPort {
+    start(): Promise<void>;
+    close(): Promise<void>;
+    replyCard(messageId: string, card: Record<string, unknown>): Promise<string>;
+    patchCard(messageId: string, card: Record<string, unknown>): Promise<void>;
+    sendTextToChat(chatId: string, text: string): Promise<void>;
+    sendCardToChat(chatId: string, card: Record<string, unknown>): Promise<string>;
+    sendFile(messageId: string, content: Buffer, fileName: string): Promise<void>;
+    downloadMedia(messageId: string, attachment: IncomingAttachment, destination: string): Promise<void>;
+    createFeishuTask?(input: {
+        summary: string;
+        description: string;
+        assigneeOpenId?: string;
+        tasklistGuid?: string;
+    }): Promise<{
+        guid: string;
+    }>;
+    updateFeishuTask?(guid: string, patch: {
+        completedAt?: number;
+        description?: string;
+        summary?: string;
+    }): Promise<void>;
+    deleteFeishuTask?(guid: string): Promise<void>;
+    getFeishuTask?(guid: string): Promise<FeishuTaskDetail | undefined>;
+    addFeishuTaskComment?(guid: string, content: string): Promise<void>;
+    listFeishuTaskAttachments?(guid: string): Promise<FeishuTaskAttachmentInfo[]>;
+    downloadFeishuTaskAttachment?(url: string): Promise<Buffer>;
+}
+export interface FeishuBridgeStatus {
+    connectionState: ConnectionState;
+    appId: string;
+    defaultCwd: string;
+    allowUsersConfigured: boolean;
+    allowedWorkspacesConfigured: number;
+}
+export interface FeishuBridgeService {
+    status(): FeishuBridgeStatus;
+    sendMessage(target: string, content: string): Promise<void>;
+}
+declare module '@deepseek-ai/cordis' {
+    interface Context {
+        feishuBridge: FeishuBridgeService;
+    }
+}
+/** Test seams; DSH calls apply(ctx, config) and uses the production defaults. */
+export interface ApplyDependencies {
+    createTransport?: (options: LarkFeishuTransportOptions) => FeishuTransportAdapter;
+    env?: Readonly<Record<string, string | undefined>>;
+    now?: () => number;
+}
+/**
+ * Cordis Host entry. Missing credentials keep the plugin loaded and idle so
+ * the bundle remains manageable from the Plugins page.
+ */
+export declare function apply(ctx: Context, config: BridgeConfig, deps?: ApplyDependencies): Promise<void>;
+//# sourceMappingURL=index.d.ts.map

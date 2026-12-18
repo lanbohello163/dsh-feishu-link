@@ -1,0 +1,1 @@
+{"version":3,"file":"event-parser.d.ts","sourceRoot":"","sources":["../../../src/connection/event-parser.ts"],"names":[],"mappings":"AAAA,OAAO,KAAK,EAAsB,eAAe,EAAE,gBAAgB,EAAE,MAAM,aAAa,CAAA;AASxF;;;GAGG;AACH,wBAAgB,mBAAmB,CAAC,KAAK,EAAE,OAAO,GAAG,eAAe,GAAG,IAAI,CA0E1E;AA4CD,iFAAiF;AACjF,wBAAgB,eAAe,CAAC,KAAK,EAAE,OAAO,GAAG,gBAAgB,GAAG,IAAI,CAiCvE"}

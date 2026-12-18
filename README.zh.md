@@ -43,10 +43,13 @@
    - `im:message:send_as_bot`：以应用身份发消息
    - `im:message.reactions:write_only`：给消息添加表情回应
    - `im:message:update`：更新流式卡片与审批卡片
+   - `im:message.pins:write_only`：置顶控制台与审批卡片（控制台面板需要）
+   - `im:message.pins:read`：检查控制台卡片是否仍在置顶列表
    - `im:resource`：下载消息中的图片/文件，以及上传文件/图片
 4. 进入**事件与回调 → 事件配置**，订阅方式选择**使用长连接接收事件**。如果页面暂时无法保存，请先按下面步骤完成插件配置并启动一次 DSH，让插件建立长连接后再回来保存。
 5. 添加事件 **`im.message.receive_v1`**（接收消息）。
 6. 进入**事件与回调 → 回调配置**，订阅方式选择**使用长连接接收回调**，添加回调 **`card.action.trigger`**（卡片按钮回调）。
+   插件只使用这两个事件/回调：`im.message.receive_v1` 处理单聊文本、图片、文件与富文本消息；`card.action.trigger` 处理控制台/任务卡片按钮、工具审批、提问选项卡与技能选择。无需订阅其他事件；群聊与机器人消息不处理。
 7. 进入**版本管理与发布**，创建版本并发布。个人自建企业通常可按平台流程自动审批通过。
 8. 在**凭证与基础信息**复制 **App ID**（格式为 `cli_` 加 16 位十六进制字符，例如 `cli_0123456789abcdef`）与 **App Secret**。
 
@@ -56,13 +59,15 @@
 
 ### 从插件市场 / npm 安装（推荐）
 
-插件发布为 npm 包 `dsh-feishu-link`。在 DSH Desktop 打开**插件**页面，点击**添加插件 → 安装第三方插件**，输入 `dsh-feishu-link` 并确认安装；在插件市场（dsh-market / Discover）里搜索 `Feishu` 或 `dsh-feishu-link` 也可以直接安装。装载后在**插件**页面启用 `feishu-bridge` 并填写配置。
+插件发布为 npm 包 `dsh-feishu-link`。在 DSH Desktop 打开**插件**页面，点击**添加插件 → 安装第三方插件**，输入 `dsh-feishu-link` 并确认安装；在插件市场（dsh-market / Discover）里搜索 `Feishu` 或 `dsh-feishu-link` 也可以直接安装。装载后在**插件**页面启用 `dsh-feishu-link` 并填写配置。
 
 > 插件市场的收录由维护者审核；若暂时搜不到，直接按 npm 包名安装即可。
 
 ### 本地开发安装
 
 先执行 `pnpm install && pnpm build`，再在 DSH Desktop 的**插件**页面选择**添加插件**，指向本项目目录（本地链接安装）；构建后的包入口为 `lib/index.js`。DSH Desktop 负责管理 desktop profile，本机不能直接用普通命令行修改该 profile。
+
+> 从 0.1.2 或更早版本升级：插件的 bundle 行 id 已从 `feishu-bridge` 改为 `dsh-feishu-link`。如果当前 profile 的 `cordis.patch.yml` 里还保存着旧的 `id: feishu-bridge` 条目（并包含 appId 等配置），请把它的 `id:` 改成 `dsh-feishu-link`（保留下面的 `config`），否则旧条目会和新条目同时存在。
 
 ## 三、配置
 
@@ -72,7 +77,7 @@
 $env:FEISHU_APP_SECRET = "你的 App Secret"
 ```
 
-在插件页的 `feishu-bridge` 配置中设置：
+在插件页的 `dsh-feishu-link` 配置中设置：
 
 | 配置项 | 必填/默认值 | 说明 |
 |---|---|---|
@@ -132,6 +137,8 @@ $env:FEISHU_APP_SECRET = "你的 App Secret"
 ## 进阶能力
 
 - **Pin 常驻「DSH 控制台」卡片**：`pinConsole`（默认 `true`）。首次绑定或下一条消息后发送并 Pin；卡片展示当前项目、会话标题、目录、模型、运行状态与连接状态，内置「切换项目」「切换会话」「新会话」「停止任务」「刷新」按钮。仅在绑定变更、`agent/status` 状态变化、进入/离开审批、`/model`、连接状态变化时做 300ms 防抖 patch（不轮询）。手动取消 Pin 或卡片无法 patch 时会自动重建并重新 Pin；无 Pin 权限时降级为持续 patch 原卡片。`consoleMessageId` 保存在绑定记录中并跨项目/会话切换保留。
+- **首次绑定引导**：`/pair` 配对成功后会立即发送一张可 Pin 的「DSH 控制台」卡片（尚未创建会话时显示“尚未创建会话”，首条消息后自动更新为新会话）；聊天首次成功绑定到会话（首条普通消息、`/new`、`/use` 或切换项目）时还会发送一次欢迎语，提示 `/help`、常用指令与支持的事件。欢迎标记持久化在 `deliveries` 表（`welcome:<chatId>`），重启/重载后不会重复。
+- **名称统一**：插件显示名（中文与英文 locale）、设置页标题、帮助文本均为 `dsh-feishu-link`，bundle 行 id 也是 `dsh-feishu-link`。
 - **回调协议**：卡片按钮统一使用 `action.value.type`（`project:list` / `project:switch` / `project:sessions` / `project:new` / `session:list` / `session:use` / `session:new` / `task:stop` / `approval:decide` / `console:refresh`）；解析器同时兼容旧版 `action` 字段卡片，将其规范化为同一组动作。
 - **审批卡片临时 Pin**：推送审批时 Pin 卡片，无论允许、拒绝、超时、取消、桌面端先决还是插件卸载都会 unpin（Pin 失败仅告警，不影响审批）。
 - **DSH 自动化联动**：通过根级 `session/event` 监听 `[SCHEDULE REMINDER]` / `[SCHEDULE REMINDER BATCH]` 投递（排除 `[SCHEDULE CHANGE]`），在对应 turn 结束时发送汇总卡片；监听 `goal/changed` 的 `complete` / `block`；通过 `ctx.jobs.events.subscribe({owners:'all'})` 的 `settled` 事件推送后台作业结果（忽略 `teardown` 与无主 job）。同一回合已由飞书卡片回传的 feishu-originated turn 不重复推送。推送去重 key 持久化在 Storage Domain `deliveries` 表（schedule: session+turn+scheduleIds；goal: session+goalId+revision+operation；job: session+jobId）。仅当该会话绑定到某个飞书聊天时才推送。
@@ -168,4 +175,4 @@ pnpm build
 ```
 
 - 单元/集成测试位于 `tests/`，覆盖白名单、去重、事件解析、指令与路径策略、会话队列、/stop 抢占、模型切换、DSH Agent 适配、结果提取、持久化适配、SDK 传输封装与插件生命周期。
-- 本地桌面端安装后可先在**插件**页确认 `feishu-bridge` 条目和配置表单。填入真实飞书应用凭据并重新加载后，再在飞书单聊按“首次获取 open_id”流程验证真实收发。
+- 本地桌面端安装后可先在**插件**页确认 `dsh-feishu-link` 条目和配置表单。填入真实飞书应用凭据并重新加载后，再在飞书单聊按“首次获取 open_id”流程验证真实收发。

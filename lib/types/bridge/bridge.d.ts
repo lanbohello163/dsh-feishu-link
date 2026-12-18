@@ -2,7 +2,7 @@ import type { Config } from '../config.js';
 import type { BindingStore } from '../store/binding-store.js';
 import type { LoggerLike } from '../types.js';
 import { MessageGateway } from '../gateway/gateway.js';
-import { SessionRouter, type AgentRuntime, type MessagingPort } from '../router/session-router.js';
+import { SessionRouter, type AgentRuntime, type MessagingPort, type WelcomeStore } from '../router/session-router.js';
 import { WorkspacePolicy } from '../router/workspace-policy.js';
 import type { TaskManager } from '../tasks/task-manager.js';
 import type { PairingService } from '../gateway/pairing.js';
@@ -24,6 +24,7 @@ export interface CreateBridgeOptions {
     pairing?: PairingService;
     feishuTasks?: FeishuTaskSync;
     questions?: PendingQuestionPort;
+    welcomeStore?: WelcomeStore;
 }
 export interface Bridge {
     gateway: MessageGateway;

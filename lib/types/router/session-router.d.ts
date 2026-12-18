@@ -94,6 +94,12 @@ export interface SessionRouterOptions {
     pairing?: PairingService;
     feishuTasks?: FeishuTaskSync;
     questions?: PendingQuestionPort;
+    /** One-time onboarding marker per chat (e.g. backed by the deliveries store). */
+    welcomeStore?: WelcomeStore;
+}
+export interface WelcomeStore {
+    has(chatId: string): boolean;
+    mark(chatId: string): Promise<void> | void;
 }
 /**
  * Owns chat → session bindings, per-chat FIFO work, and M1 slash commands.
@@ -116,6 +122,8 @@ export declare class SessionRouter {
     private readonly pairing;
     private readonly feishuTasks;
     private readonly questions;
+    private readonly welcomeStore;
+    private readonly welcomedChats;
     private readonly waitingApprovalChats;
     private readonly states;
     private readonly pendingSkillByChat;
@@ -125,6 +133,8 @@ export declare class SessionRouter {
     private shutdownPromise;
     constructor(options: SessionRouterOptions);
     private requestConsoleUpdate;
+    /** Send a short hello once per chat after the first successful binding. */
+    private sendWelcomeOnce;
     /** Stop the passive running-session sync for this chat without cancelling the DSH turn. */
     private stopRunningWatch;
     private watchRunningSession;

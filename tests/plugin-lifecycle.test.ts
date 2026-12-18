@@ -115,7 +115,7 @@ function createFakeTransportFactory(result?: { startError?: Error; closeError?: 
 
 describe('plugin entry and lifecycle', () => {
   it('exports the Cordis entry metadata and required services', () => {
-    expect(name).toBe('feishu-bridge')
+    expect(name).toBe('dsh-feishu-link')
     expect(inject).toEqual(['agents', 'storageDomain'])
     expect(Config({}).appId).toBe('')
   })

@@ -186,6 +186,9 @@ describe('card builder', () => {
     for (const command of ['/projects', '/ws', '/sessions', '/use', '/new', '/stop', '/steer', '/status', '/model', '/cwd', '/tasks', '/task', '/help']) {
       expect(serialized).toContain(command)
     }
+    expect(serialized).toContain('im.message.receive_v1')
+    expect(serialized).toContain('card.action.trigger')
+    expect(serialized).toContain('支持的飞书事件与回调')
   })
 
   it('builds a compact persistent console card with project/session/model/state and quick buttons', () => {

@@ -139,3 +139,13 @@
   - 兼容测试 seam：`ApplyDependencies.credentialsWaitMs` / `connectionWatchIntervalMs`；fake SDK 支持 `startErrors` 数组。
 - 测试：新增 4 条（晚到凭据、失败后 watch 重启且卸载后停止、transport restart 新客户端、旧客户端回调忽略）；全量 **28 文件 / 279 通过**，typecheck/build 通过。构建后实机 /status 收到 connected。
 - 版本 0.1.2 已准备发布 npm。
+
+## v11 增量（2026-12-18 21:50）：名称统一、首次绑定欢迎 + 控制台、帮助补充事件
+
+- 名称统一为 `dsh-feishu-link`：`locale/{zh,en}.json` 的 `meta.title`、配置页标题/设置 locale 标签、帮助文本首行；`export const name` 改为 `dsh-feishu-link`；`cordis.patch.yml` 的 bundle row id 从 `feishu-bridge` 改为 `dsh-feishu-link`（本机 desktop profile 的手工覆盖条目同步迁移并备份）。旧版用户升级时需把 profile 中旧 `id: feishu-bridge` 改为 `dsh-feishu-link`，README 已写升级说明。
+- 帮助补全：`buildHelpCard` 新增「支持的飞书事件与回调」区块（`im.message.receive_v1` 文本/图片/文件/富文本、`card.action.trigger` 控制台/任务按钮/审批/提问/技能回调；群聊与机器人消息不处理）；无卡片时文本 HELP_TEXT 同样补充。
+- 首次绑定引导：
+  - `getConsoleSnapshot` 不再要求绑定存在：未绑定也可生成控制台快照（cwd=defaultCwd，项目/会话为未选择）。`/pair` 成功后调用 `requestConsoleUpdate`，首次显示“尚未创建会话”的可 Pin 控制台卡片；`setConsoleMessageId` 对未绑定会话写入占位 binding（cwd=defaultCwd）保存卡片 id，首条消息后 `createBoundAgent` 保留 consoleMessageId 复用同一卡片。
+  - `sendWelcomeOnce`：首次成功绑定（`createBoundAgent`、会话切换、项目自动绑定会话）或 `/pair` 成功后发一条欢迎语（提及 /help、常用指令与事件），标记通过 DomainDeliveryStore `welcome:<chatId>` 持久化，避免重复；无 store 时进程内 Set 去重。
+  - README 权限补 `im:message.pins:write_only`、`im:message.pins:read`（新用户按文档配置后 Pin 才能成功），并写明只使用两个事件/回调。
+- 测试：新增欢迎一次、未绑定 console snapshot、帮助含事件、name 更新；全量 **28 文件 / 281 通过**，typecheck/build 通过。版本 0.1.3 发布 npm。

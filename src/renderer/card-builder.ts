@@ -427,6 +427,15 @@ export function buildHelpCard(): CardObject {
           tag: 'markdown',
           content: rows.map(([command, description]) => `- \`${command}\` — ${description}`).join('\n'),
         },
+        {
+          tag: 'markdown',
+          content: [
+            '**支持的飞书事件与回调**',
+            '- `im.message.receive_v1` — 接收单聊文本、图片、文件、富文本（post）消息',
+            '- `card.action.trigger` — 控制台/任务卡片按钮、工具审批、提问选项卡与技能选择回调',
+            '仅处理单聊中的用户消息，群聊与机器人消息不会处理；无需订阅其他飞书事件。',
+          ].join('\n'),
+        },
         { tag: 'markdown', content: '普通文本直接发给当前绑定的 DSH 会话；同一聊天内的普通消息串行排队。其他 `/` 开头的 DSH 原生命令（如 /goal、/compact、/plan）会透传给会话处理。' },
       ],
     },

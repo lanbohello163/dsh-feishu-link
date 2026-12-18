@@ -6,6 +6,7 @@ import {
   SessionRouter,
   type AgentRuntime,
   type MessagingPort,
+  type WelcomeStore,
 } from '../router/session-router.js'
 import { WorkspacePolicy } from '../router/workspace-policy.js'
 import type { TaskManager } from '../tasks/task-manager.js'
@@ -27,6 +28,7 @@ export interface CreateBridgeOptions {
   pairing?: PairingService
   feishuTasks?: FeishuTaskSync
   questions?: PendingQuestionPort
+  welcomeStore?: WelcomeStore
 }
 
 export interface Bridge {
@@ -57,6 +59,7 @@ export function createBridge(options: CreateBridgeOptions): Bridge {
     ...(options.pairing === undefined ? {} : { pairing: options.pairing }),
     ...(options.feishuTasks === undefined ? {} : { feishuTasks: options.feishuTasks }),
     ...(options.questions === undefined ? {} : { questions: options.questions }),
+    ...(options.welcomeStore === undefined ? {} : { welcomeStore: options.welcomeStore }),
   })
   const gateway = new MessageGateway({
     allowUsers: options.config.allowUsers,

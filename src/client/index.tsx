@@ -86,8 +86,8 @@ function formatTime(timestamp: number): string {
 
 export function apply(ctx: any): void {
   ctx.effect(() => ctx.locale.register(LOCALE_NS, {
-    zh: { settings: '飞书桥接设置' },
-    en: { settings: 'Feishu bridge settings' },
+    zh: { settings: 'dsh-feishu-link' },
+    en: { settings: 'dsh-feishu-link' },
   }), 'feishu-bridge: settings locale')
 
   const call = async (method: string, payload: unknown, signal?: AbortSignal): Promise<any> => {
@@ -285,7 +285,7 @@ export function ConfigurationPage(props: PageProps) {
 
   if (snapshot === null || draft === null) {
     return (
-      <section className="fb-config" aria-label="DSH 飞书桥配置">
+      <section className="fb-config" aria-label="dsh-feishu-link 配置">
         <style>{STYLE}</style>
         {error.length > 0 ? <p role="alert" className="fb-error">❌ {error}</p> : <p role="status">正在加载飞书桥配置…</p>}
       </section>
@@ -294,10 +294,10 @@ export function ConfigurationPage(props: PageProps) {
 
   const status = connectionLabel(snapshot.connectionState)
   return (
-    <section className="fb-config" aria-label="DSH 飞书桥配置">
+    <section className="fb-config" aria-label="dsh-feishu-link 配置">
       <style>{STYLE}</style>
       <div className="fb-row fb-between">
-        <h2 className="fb-title">飞书桥接</h2>
+        <h2 className="fb-title">dsh-feishu-link</h2>
         <span role="status" className="fb-badge" style={{ color: status.color }}>{status.text}</span>
       </div>
       {!snapshot.configAvailable ? (

@@ -137,6 +137,13 @@ export interface SessionRouterOptions {
   pairing?: PairingService
   feishuTasks?: FeishuTaskSync
   questions?: PendingQuestionPort
+  /** One-time onboarding marker per chat (e.g. backed by the deliveries store). */
+  welcomeStore?: WelcomeStore
+}
+
+export interface WelcomeStore {
+  has(chatId: string): boolean
+  mark(chatId: string): Promise<void> | void
 }
 
 interface ActiveTask {
@@ -177,7 +184,7 @@ function samePath(a: string | undefined, b: string | undefined): boolean {
 }
 
 const HELP_TEXT = [
-  'feishu-bridge 可用指令：',
+  'dsh-feishu-link 可用指令：',
   '/projects（/ws）— 查看 DSH 项目；点卡片按钮切换项目或查看项目会话',
   '/new [目录] — 新建空白会话（可选工作目录）',
   '/stop — 停止当前正在运行的任务',
@@ -192,11 +199,17 @@ const HELP_TEXT = [
   '/skills — 列出当前项目/会话可用的用户技能',
   '/skill <名称> [要求] — 显式加载并使用指定技能',
   '/team [on|off] — 查看或切换当前会话的智能体团队协作模式',
+  '支持的飞书事件：im.message.receive_v1（单聊文本、图片、文件、富文本）；card.action.trigger（卡片按钮、审批、提问、技能选择回调）。群聊与机器人消息不处理。',
   '/help — 显示本帮助',
 ].join('\n')
 
 const BUSY_TEXT = '⚠️ 当前有任务正在运行或排队，请等待完成，或发送 /stop 停止后再操作。'
 const SESSION_OWNED_TEXT = '⚠️ 该会话正在被另一个聊天处理，请等当前任务结束后再发送。'
+const WELCOME_TEXT = [
+  '👋 你好！我是 dsh-feishu-link，已连接到你的本地 DSH。',
+  '直接发送消息即可开始对话；发送 /help 查看全部指令与支持的飞书事件。',
+  '常用：/projects 切换项目 · /sessions 切换会话 · /new 新建会话 · /skills 查看技能 · /team on 开启智能体团队。',
+].join('\n')
 
 type MutatingCommandName = 'new' | 'cwd' | 'use' | 'model' | 'team'
 
@@ -238,6 +251,8 @@ export class SessionRouter {
   private readonly pairing: PairingService | undefined
   private readonly feishuTasks: FeishuTaskSync | undefined
   private readonly questions: PendingQuestionPort | undefined
+  private readonly welcomeStore: WelcomeStore | undefined
+  private readonly welcomedChats = new Set<string>()
   private readonly waitingApprovalChats = new Set<string>()
   private readonly states = new Map<string, ChatState>()
   private readonly pendingSkillByChat = new Map<string, string>()
@@ -262,6 +277,7 @@ export class SessionRouter {
     this.pairing = options.pairing
     this.feishuTasks = options.feishuTasks
     this.questions = options.questions
+    this.welcomeStore = options.welcomeStore
   }
 
   private requestConsoleUpdate(chatId: string): void {
@@ -269,6 +285,19 @@ export class SessionRouter {
       this.console?.requestUpdate(chatId)
     } catch (error) {
       this.logger.warn(`feishu-bridge: console update request failed: ${errorMessage(error)}`)
+    }
+  }
+
+  /** Send a short hello once per chat after the first successful binding. */
+  private async sendWelcomeOnce(chatId: string): Promise<void> {
+    if (this.messaging.sendTextToChat === undefined) return
+    try {
+      if (this.welcomeStore?.has(chatId) === true || this.welcomedChats.has(chatId)) return
+      await this.messaging.sendTextToChat(chatId, WELCOME_TEXT)
+      this.welcomedChats.add(chatId)
+      await this.welcomeStore?.mark(chatId)
+    } catch (error) {
+      this.logger.warn(`feishu-bridge: welcome message failed: ${errorMessage(error)}`)
     }
   }
 
@@ -429,21 +458,21 @@ export class SessionRouter {
   /** Snapshot for the persistent DSH console card (read-only, never creates a session). */
   async getConsoleSnapshot(chatId: string): Promise<ConsoleSnapshot | undefined> {
     const binding = this.store.get(chatId)
-    if (binding === undefined) return undefined
     const state = this.states.get(chatId)
     let workspaces: WorkspaceSummary[] = []
     try { workspaces = await this.runtime.listWorkspaces?.() ?? [] } catch { /* optional */ }
     let sessions: SessionSummary[] = []
     try {
-      if (binding.sessionId !== undefined) sessions = await this.runtime.listSessions()
+      if (binding?.sessionId !== undefined) sessions = await this.runtime.listSessions()
     } catch { /* optional */ }
-    const workspace = binding.workspaceId === undefined
-      ? workspaces.find(item => samePath(item.path, binding.cwd))
+    const cwd = binding?.cwd ?? await this.comparableDefaultCwd()
+    const workspace = binding?.workspaceId === undefined
+      ? workspaces.find(item => samePath(item.path, cwd))
       : workspaces.find(item => item.id === binding.workspaceId)
-    const session = binding.sessionId === undefined
+    const session = binding?.sessionId === undefined
       ? undefined
       : sessions.find(item => item.sessionId === binding.sessionId)
-    const live = binding.sessionId === undefined ? undefined : this.runtime.getLiveAgent(binding.sessionId)
+    const live = binding?.sessionId === undefined ? undefined : this.runtime.getLiveAgent(binding.sessionId)
     const running = state?.active !== undefined || live?.status === 'running' || session?.running === true
     const waitingApproval = this.waitingApprovalChats.has(chatId)
     const model = live?.model.current()
@@ -453,15 +482,15 @@ export class SessionRouter {
       : waitingApproval ? 'waiting_approval' : running ? 'running' : 'idle'
     return {
       chatId,
-      ...(binding.workspaceId === undefined ? {} : { workspaceId: binding.workspaceId }),
+      ...(binding?.workspaceId === undefined ? {} : { workspaceId: binding.workspaceId }),
       ...(workspace === undefined ? {} : { projectTitle: workspace.title }),
-      cwd: binding.cwd,
-      ...(binding.sessionId === undefined ? {} : { sessionId: binding.sessionId }),
+      cwd,
+      ...(binding?.sessionId === undefined ? {} : { sessionId: binding.sessionId }),
       ...(session?.title === undefined ? {} : { sessionTitle: session.title }),
       ...(model === undefined ? {} : { modelLabel: `${model.provider}/${model.model}` }),
       state: consoleState,
       connectionState,
-      ...(binding.consoleMessageId === undefined ? {} : { consoleMessageId: binding.consoleMessageId }),
+      ...(binding?.consoleMessageId === undefined ? {} : { consoleMessageId: binding.consoleMessageId }),
     }
   }
 
@@ -1010,16 +1039,19 @@ export class SessionRouter {
     }
     const agent = await this.runtime.createAgent(cwd, workspace?.id)
     const workspaceId = workspace?.id ?? options.workspaceId
+    const previous = this.store.get(chatId)
     const record: BindingRecord = {
       sessionId: agent.id,
       cwd,
       ...(workspaceId === undefined ? {} : { workspaceId }),
+      ...(previous?.consoleMessageId === undefined ? {} : { consoleMessageId: previous.consoleMessageId }),
       updatedAt: this.now(),
     }
     this.stopRunningWatch(chatId, '已切换到新会话，停止同步上一个会话的进度。')
     await this.store.put(chatId, record)
     this.runtime.setApprovalBinding?.(chatId, agent.id)
     this.requestConsoleUpdate(chatId)
+    await this.sendWelcomeOnce(chatId)
     return {
       agent,
       cwd,
@@ -1605,8 +1637,10 @@ export class SessionRouter {
     if (outcome.ok) {
       await this.reply(
         message.messageId,
-        '✅ 绑定成功！此飞书账号现在可以使用 DSH 飞书桥。\n发送 /projects 选择项目，或直接发消息开始对话。',
+        '✅ 绑定成功！此飞书账号现在可以使用 dsh-feishu-link。\n发送 /projects 选择项目，或直接发消息开始对话。',
       )
+      this.requestConsoleUpdate(message.chatId)
+      await this.sendWelcomeOnce(message.chatId)
       return
     }
     if (outcome.reason === 'locked') {
@@ -1691,6 +1725,7 @@ export class SessionRouter {
             this.requestConsoleUpdate(chatId)
             this.stopRunningWatch(chatId, '已切换会话，停止同步上一个会话的进度。')
             this.watchRunningSession(chatId, latest.sessionId)
+            await this.sendWelcomeOnce(chatId)
             const title = latest.title ?? latest.sessionId
           result = {
             ok: true,
@@ -1811,6 +1846,7 @@ export class SessionRouter {
       this.requestConsoleUpdate(chatId)
       this.stopRunningWatch(chatId, '已切换会话，停止同步上一个会话的进度。')
       this.watchRunningSession(chatId, sessionId)
+      await this.sendWelcomeOnce(chatId)
       const title = summary?.title ?? sessionId
       return {
         ok: true,

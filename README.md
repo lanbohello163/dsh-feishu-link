@@ -42,6 +42,8 @@ The plugin is published on npm as `dsh-feishu-link`. In DSH Desktop open **Plugi
 
 For local development, run `pnpm install && pnpm build`, then use **Plugins → Add plugin** in DSH Desktop to point at this project directory (local link install). The built entry is `lib/index.js`; DSH Desktop owns its desktop profile.
 
+> Upgrading from 0.1.2 or earlier: the bundle row id changed from `feishu-bridge` to `dsh-feishu-link`. If your profile's `cordis.patch.yml` still has a saved `id: feishu-bridge` entry (with appId and the other config), change its `id:` to `dsh-feishu-link` while keeping its `config:` so the old and new rows do not both load.
+
 > Plugin market listings are reviewed by maintainers. If the entry is not listed yet, install it directly by npm package name.
 
 ## Configure
@@ -104,11 +106,13 @@ pnpm typecheck
 pnpm build
 ```
 
-The built package entry is `lib/index.js` with declarations under `lib/types/`. The bundle patch inserts row `feishu-bridge` with package name `dsh-feishu-link`.
+The built package entry is `lib/index.js` with declarations under `lib/types/`. The bundle patch inserts row `dsh-feishu-link` with package name `dsh-feishu-link`.
 
 ## Additional features
 
 - **Pinned "DSH Console" card**: `pinConsole` (default `true`). Sent and pinned after the first binding/next message; shows project, session title, cwd, model, run state, connection state, with buttons for Switch project / Switch session / New session / Stop task / Refresh. Patched with a 300ms debounce only on binding changes, `agent/status` transitions, approval enter/leave, `/model`, and connection-state changes (no polling). If the user unpins it or the card cannot be patched, it is rebuilt and re-pinned; when pinning is forbidden it degrades to patching the existing card. `consoleMessageId` is persisted in the binding and preserved across project/session switches.
+- **First-bind onboarding**: after a successful `/pair` the bot immediately sends a pinnable "DSH Console" card (showing "no session yet" when unbound, then updating to the new session on the first message). The first successful session binding per chat (first message, `/new`, `/use`, or project switch) also sends a one-time welcome message pointing to `/help`, common commands, and the supported events. The welcome marker is persisted in the `deliveries` table (`welcome:<chatId>`) so reloads do not repeat it.
+- **Unified name**: display metadata in both `zh` and `en` locales, the settings heading, and help text all read `dsh-feishu-link`; the bundle row id is `dsh-feishu-link` too.
 - **Callback protocol**: card buttons use `action.value.type` (`project:list`, `project:switch`, `project:sessions`, `project:new`, `session:list`, `session:use`, `session:new`, `task:stop`, `approval:decide`, `console:refresh`). The parser still accepts legacy `action`-named cards and normalizes them.
 - **Temporary approval pin**: approval cards are pinned while pending and unpinned on any terminal outcome (allow/reject/timeout/cancel/desktop win/dispose). Pin failures only log a warning.
 - **DSH automation notifications**: root-level `session/event` recognizes `[SCHEDULE REMINDER]` / `[SCHEDULE REMINDER BATCH]` deliveries (never `[SCHEDULE CHANGE]`) and sends a summary card when the turn ends; `goal/changed` complete/block events and `ctx.jobs.events.subscribe({owners:'all'})` settled events are pushed too (ignoring teardown and unowned jobs). Feishu-originated turns already streamed to the chat are not duplicated. Delivery keys are persisted in the `deliveries` Storage Domain table. Only bound sessions notify.

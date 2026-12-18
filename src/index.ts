@@ -36,7 +36,7 @@ export { Config } from './config.js'
 export { createBridge } from './bridge/bridge.js'
 export { buildApprovalCard, buildTaskCard } from './renderer/card-builder.js'
 
-export const name = 'feishu-bridge'
+export const name = 'dsh-feishu-link'
 export const inject = ['agents', 'storageDomain']
 
 export interface FeishuTransportAdapter extends MessagingPort {
@@ -406,6 +406,11 @@ export async function apply(
         const binding = store.get(chatId)
         if (binding !== undefined) {
           await store.put(chatId, { ...binding, consoleMessageId: messageId, updatedAt: binding.updatedAt })
+        } else {
+          // A console card may be created right after /pair, before any session
+          // binding exists. Persist its id in a minimal placeholder binding so
+          // the first real message reuses this card instead of sending another.
+          await store.put(chatId, { cwd: config.defaultCwd, consoleMessageId: messageId, updatedAt: Date.now() })
         }
       },
       logger,
@@ -448,6 +453,7 @@ export async function apply(
       logger.warn(`feishu-bridge: Feishu task reconciliation failed: ${messageOf(error)}`)
     })
     questionBroker = new UserQuestionBroker({ messaging: activeTransport, logger })
+    const welcomeDeliveries = new DomainDeliveryStore(domain)
     const bridge = createBridge({
       config: { ...config, appId },
       runtime: activeRuntime,
@@ -459,6 +465,10 @@ export async function apply(
       pairing,
       feishuTasks,
       questions: questionBroker,
+      welcomeStore: {
+        has: chatId => welcomeDeliveries.has(`welcome:${chatId}`),
+        mark: async chatId => { await welcomeDeliveries.mark(`welcome:${chatId}`) },
+      },
       ...(deps.now === undefined ? {} : { now: deps.now }),
     })
     gateway = bridge.gateway

@@ -7,7 +7,7 @@ import type { ConnectionState, IncomingAttachment } from './types.js';
 export { Config } from './config.js';
 export { createBridge } from './bridge/bridge.js';
 export { buildApprovalCard, buildTaskCard } from './renderer/card-builder.js';
-export declare const name = "feishu-bridge";
+export declare const name = "dsh-feishu-link";
 export declare const inject: string[];
 export interface FeishuTransportAdapter extends MessagingPort {
     start(): Promise<void>;

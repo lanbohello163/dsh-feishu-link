@@ -162,6 +162,7 @@ function setup(store = new Map<string, BindingRecord>(), extras: {
   feishuTasks?: FeishuTaskSync
   notifyThresholdMs?: number
   allowedWorkspaces?: string[]
+  welcomeStore?: { has(chatId: string): boolean; mark(chatId: string): Promise<void> | void }
 } = {}) {
   const runtime = new FakeRuntime()
   const messaging = new RichMessaging()
@@ -178,6 +179,7 @@ function setup(store = new Map<string, BindingRecord>(), extras: {
     ...(extras.taskManager === undefined ? {} : { taskManager: extras.taskManager }),
     ...(extras.feishuTasks === undefined ? {} : { feishuTasks: extras.feishuTasks }),
     ...(extras.notifyThresholdMs === undefined ? {} : { notifyThresholdMs: extras.notifyThresholdMs }),
+    ...(extras.welcomeStore === undefined ? {} : { welcomeStore: extras.welcomeStore }),
     logger: { info() {}, warn() {}, error() {} },
   })
   return { router, runtime, messaging, store }
@@ -838,5 +840,42 @@ describe('SessionRouter M2 streaming and media', () => {
     await router.handleMessage(message('om_plain', '普通的一句话'))
     await router.whenIdle('chat-1')
     expect(runtime.promptCalls.at(-1)?.text).toBe('普通的一句话')
+  })
+
+  it('greets a chat once after its first session binding and records the marker', async () => {
+    const store = new Map<string, BindingRecord>()
+    const welcomed = new Set<string>()
+    const marks: string[] = []
+    const { router, runtime, messaging } = setup(store, {
+      welcomeStore: {
+        has: chatId => welcomed.has(chatId),
+        mark: async chatId => { welcomed.add(chatId); marks.push(chatId) },
+      },
+    })
+
+    await router.handleMessage(message('om_welcome_1', '你好'))
+    await router.whenIdle('chat-1')
+    const greetings = messaging.chats.filter(entry => entry.text.includes('dsh-feishu-link'))
+    expect(greetings).toHaveLength(1)
+    expect(greetings[0]!.chatId).toBe('chat-1')
+    expect(greetings[0]!.text).toContain('/help')
+    expect(marks).toEqual(['chat-1'])
+
+    await router.handleMessage(message('om_welcome_2', '再来一条'))
+    await router.whenIdle('chat-1')
+    expect(messaging.chats.filter(entry => entry.text.includes('dsh-feishu-link'))).toHaveLength(1)
+    expect(runtime.promptCalls).toHaveLength(2)
+  })
+
+  it('returns a console snapshot before a chat is bound so the pinned panel can appear on first pairing', async () => {
+    const { router } = setup()
+    const snapshot = await router.getConsoleSnapshot('chat-1')
+    expect(snapshot).toMatchObject({
+      chatId: 'chat-1',
+      cwd: root,
+      state: 'idle',
+      connectionState: 'connected',
+    })
+    expect(snapshot?.sessionId).toBeUndefined()
   })
 })

@@ -42,6 +42,8 @@ export const inject = ['agents', 'storageDomain']
 export interface FeishuTransportAdapter extends MessagingPort {
   start(): Promise<void>
   close(): Promise<void>
+  /** Replace the underlying long connection after a terminal failure (optional for test seams). */
+  restart?(): Promise<void>
   replyCard(messageId: string, card: Record<string, unknown>): Promise<string>
   patchCard(messageId: string, card: Record<string, unknown>): Promise<void>
   sendTextToChat(chatId: string, text: string): Promise<void>
@@ -90,6 +92,10 @@ export interface ApplyDependencies {
   createTransport?: (options: LarkFeishuTransportOptions) => FeishuTransportAdapter
   env?: Readonly<Record<string, string | undefined>>
   now?: () => number
+  /** How long to wait for a late-mounting credentials service to resolve the stored secret. Default 10s; 0 disables. */
+  credentialsWaitMs?: number
+  /** Watchdog interval for restarting a terminally failed Feishu WebSocket. Default 30s; 0 disables. */
+  connectionWatchIntervalMs?: number
 }
 
 function optionalService(ctx: Context, serviceName: string): unknown {
@@ -129,6 +135,25 @@ async function readStoredSecret(ctx: Context, refName: string): Promise<string |
   }
 }
 
+/**
+ * During DSH startup other plugins (notably credentials) can mount after this
+ * bundle applies. Retry briefly instead of treating the missing secret as a
+ * permanent configuration error that leaves the plugin idle until reload.
+ */
+async function waitForStoredSecret(ctx: Context, refName: string, waitMs: number): Promise<string | undefined> {
+  const first = await readStoredSecret(ctx, refName)
+  if (first !== undefined || waitMs <= 0) return first
+  // Test seams have no Cordis inject() and no late services; don't stall them.
+  if (typeof (ctx as unknown as { inject?: unknown }).inject !== 'function') return undefined
+  const deadline = Date.now() + waitMs
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 250))
+    const next = await readStoredSecret(ctx, refName)
+    if (next !== undefined) return next
+  }
+  return undefined
+}
+
 async function describeSecret(
   ctx: Context,
   config: Pick<BridgeConfig, 'appSecret' | 'appSecretEnv'>,
@@ -165,7 +190,10 @@ export async function apply(
 ): Promise<void> {
   const env = deps.env ?? process.env
   const appId = config.appId.trim()
-  const storedSecret = await readStoredSecret(ctx, config.appSecretEnv)
+  let storedSecret = await readStoredSecret(ctx, config.appSecretEnv)
+  if (storedSecret === undefined && resolveAppSecret(config, env) === undefined) {
+    storedSecret = await waitForStoredSecret(ctx, config.appSecretEnv, deps.credentialsWaitMs ?? 10_000)
+  }
   const appSecret = storedSecret ?? resolveAppSecret(config, env)
   const hostLogger = ctx.logger as unknown as LoggerLike
   const logger = createSafeLogger(hostLogger, [config.appSecret, appSecret])
@@ -180,6 +208,7 @@ export async function apply(
   let pairing: PairingService | undefined
   let unprovide: (() => void) | undefined
   let closed = false
+  let connectionWatchdog: ReturnType<typeof setInterval> | undefined
 
   const snapshotConfig = async (): Promise<ConfigRpcSnapshot> => {
     const secretInfo = await describeSecret(ctx, config, env)
@@ -286,6 +315,10 @@ export async function apply(
   const cleanup = async (): Promise<void> => {
     if (closed) return
     closed = true
+    if (connectionWatchdog !== undefined) {
+      clearInterval(connectionWatchdog)
+      connectionWatchdog = undefined
+    }
     unprovide?.()
     unprovide = undefined
     try {
@@ -589,6 +622,39 @@ export async function apply(
       .catch((error: unknown) => {
         logger.error(`feishu-bridge: WebSocket 启动失败：${messageOf(error)}`)
       })
+
+    // The SDK reconnects network blips itself. This watchdog covers the
+    // terminal failure case (onError after retries stop / a rejected start)
+    // which would otherwise leave the plugin loaded but offline until reload.
+    const watchIntervalMs = deps.connectionWatchIntervalMs ?? 30_000
+    const restartTransport = activeTransport.restart?.bind(activeTransport)
+    if (watchIntervalMs > 0 && restartTransport !== undefined) {
+      let attempts = 0
+      let nextAttemptAt = 0
+      let restarting = false
+      connectionWatchdog = setInterval(() => {
+        if (closed || restarting) return
+        const state = activeTransport.connectionState()
+        if (state === 'connected') {
+          attempts = 0
+          nextAttemptAt = 0
+          return
+        }
+        if (state !== 'failed') return
+        const now = Date.now()
+        if (now < nextAttemptAt) return
+        attempts += 1
+        nextAttemptAt = now + Math.min(300_000, watchIntervalMs * 2 ** Math.min(attempts - 1, 4))
+        restarting = true
+        logger.warn(`feishu-bridge: connection failed; restarting Feishu WebSocket (attempt ${attempts})`)
+        void restartTransport().catch((error: unknown) => {
+          logger.error(`feishu-bridge: WebSocket restart failed: ${messageOf(error)}`)
+        }).finally(() => {
+          restarting = false
+        })
+      }, watchIntervalMs)
+      connectionWatchdog.unref?.()
+    }
   } catch (error) {
     await cleanup()
     throw error

@@ -215,9 +215,10 @@ export interface FeishuTaskAttachmentInfo {
  */
 export declare class LarkFeishuTransport implements MessagingPort {
     private readonly client;
-    private readonly wsClient;
+    private wsClient;
     private readonly sdk;
     private readonly appId;
+    private readonly appSecret;
     private readonly onEvent;
     private readonly onCardAction;
     private readonly onConnectionStateChange;
@@ -225,8 +226,16 @@ export declare class LarkFeishuTransport implements MessagingPort {
     private state;
     private started;
     private disposed;
+    /** Identifies the current WSClient; callbacks from an older client after restart() are ignored. */
+    private wsGeneration;
     constructor(options: LarkFeishuTransportOptions);
+    private createWsClient;
     start(): Promise<void>;
+    /**
+     * Replace the SDK WebSocket client and connect again after a terminal
+     * connection failure. The OpenAPI client and its credentials are kept.
+     */
+    restart(): Promise<void>;
     close(): Promise<void>;
     private setState;
     connectionState(): ConnectionState;

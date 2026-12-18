@@ -128,3 +128,14 @@
 - 包已改名为 `dsh-feishu-link`（用户提交 f3a22f2），补 MIT LICENSE、repository/homepage/bugs/keywords/author 元数据与安装文档（f46490e）；npm 0.1.0 已发布（`npm view dsh-feishu-link` → latest 0.1.0，license MIT；含 0.0.0-stage 占位版本）。
 - desktop profile 依赖/bundles/cordis.patch 已从 `dsh-feishu-bridge` 改为 `dsh-feishu-link`，pnpm install + set_bundle 载入，entry active，`/status` 验证 connected。
 - 上架 PR（awesome-dsh-plugin）待仓库满 1 天后（2026-12-17 15:27 CST 之后）提交；包名/元数据已就绪。
+
+## v10 增量（2026-12-18 21:25）：DSH 升级后连接自愈
+
+- 现象：DSH 于 16:30 自动更新到 0.3.0-rc.4 重启后，飞书桥插件 active 但 /status 无回复；重建并重载后 connected（诊断时保存了 apply/凭据/连接状态日志，随后已移除）。
+- 修复：
+  - `src/index.ts`：`waitForStoredSecret` — 当 inline/env 无 secret 时等待凭据服务（每 250ms 轮询，默认最多 10s，可用 `deps.credentialsWaitMs` 调整），避免启动时序导致永久空转。
+  - `LarkFeishuTransport.restart()` — 关闭旧 SDK WSClient、新建一个并重新 start；用 `wsGeneration` 让旧客户端的迟到回调失效。`FeishuTransportAdapter.restart?` 可选。
+  - `apply` 连接看门狗：`connectionWatchIntervalMs`（默认 30s）检测到 `failed` 时调用 `restart`，指数退避（30s 起，最大 5min）；connected 后重置；cleanup 清理 timer。
+  - 兼容测试 seam：`ApplyDependencies.credentialsWaitMs` / `connectionWatchIntervalMs`；fake SDK 支持 `startErrors` 数组。
+- 测试：新增 4 条（晚到凭据、失败后 watch 重启且卸载后停止、transport restart 新客户端、旧客户端回调忽略）；全量 **28 文件 / 279 通过**，typecheck/build 通过。构建后实机 /status 收到 connected。
+- 版本 0.1.2 已准备发布 npm。

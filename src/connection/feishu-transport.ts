@@ -200,9 +200,10 @@ function recordField(value: unknown, key?: string): Record<string, unknown> | un
  */
 export class LarkFeishuTransport implements MessagingPort {
   private readonly client: FeishuClientLike
-  private readonly wsClient: FeishuWsClientLike
+  private wsClient: FeishuWsClientLike
   private readonly sdk: FeishuSdkLike
   private readonly appId: string
+  private readonly appSecret: string
   private readonly onEvent: (rawEvent: unknown) => unknown
   private readonly onCardAction: ((rawEvent: unknown) => unknown) | undefined
   private readonly onConnectionStateChange: ((state: ConnectionState) => void) | undefined
@@ -210,42 +211,53 @@ export class LarkFeishuTransport implements MessagingPort {
   private state: ConnectionState = 'stopped'
   private started = false
   private disposed = false
+  /** Identifies the current WSClient; callbacks from an older client after restart() are ignored. */
+  private wsGeneration = 0
 
   constructor(options: LarkFeishuTransportOptions) {
     this.sdk = options.sdk ?? DEFAULT_SDK
     this.appId = options.appId
+    this.appSecret = options.appSecret
     this.onEvent = options.onEvent
     this.onCardAction = options.onCardAction
     this.onConnectionStateChange = options.onConnectionStateChange
     this.logger = options.logger ?? silentLogger
 
-    const common = {
-      appId: options.appId,
-      appSecret: options.appSecret,
+    this.client = new this.sdk.Client({
+      appId: this.appId,
+      appSecret: this.appSecret,
       domain: this.sdk.Domain.Feishu,
       loggerLevel: this.sdk.LoggerLevel.error,
-    }
-    this.client = new this.sdk.Client(common)
-    this.wsClient = new this.sdk.WSClient({
-      ...common,
+    })
+    this.wsClient = this.createWsClient()
+  }
+
+  private createWsClient(): FeishuWsClientLike {
+    const generation = ++this.wsGeneration
+    const isCurrent = (): boolean => !this.disposed && generation === this.wsGeneration
+    return new this.sdk.WSClient({
+      appId: this.appId,
+      appSecret: this.appSecret,
+      domain: this.sdk.Domain.Feishu,
+      loggerLevel: this.sdk.LoggerLevel.error,
       autoReconnect: true,
       onReady: () => {
-        if (this.disposed) return
+        if (!isCurrent()) return
         this.setState('connected')
         this.logger.info('feishu-bridge: WebSocket connected')
       },
       onReconnecting: () => {
-        if (this.disposed) return
+        if (!isCurrent()) return
         this.setState('reconnecting')
         this.logger.warn('feishu-bridge: WebSocket reconnecting')
       },
       onReconnected: () => {
-        if (this.disposed) return
+        if (!isCurrent()) return
         this.setState('connected')
         this.logger.info('feishu-bridge: WebSocket reconnected')
       },
       onError: (error) => {
-        if (this.disposed) return
+        if (!isCurrent()) return
         this.setState('failed')
         this.logger.error(`feishu-bridge: WebSocket error: ${redactErrorMessage(error)}`)
       },
@@ -292,6 +304,23 @@ export class LarkFeishuTransport implements MessagingPort {
         throw error
       }
     }
+  }
+
+  /**
+   * Replace the SDK WebSocket client and connect again after a terminal
+   * connection failure. The OpenAPI client and its credentials are kept.
+   */
+  async restart(): Promise<void> {
+    if (this.disposed) return
+    this.logger.warn('feishu-bridge: restarting WebSocket client')
+    try {
+      this.wsClient.close({ force: true })
+    } catch (error) {
+      this.logger.warn(`feishu-bridge: closing failed WebSocket client failed: ${errorMessage(error)}`)
+    }
+    this.wsClient = this.createWsClient()
+    this.started = false
+    await this.start()
   }
 
   async close(): Promise<void> {

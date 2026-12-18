@@ -129,6 +129,47 @@ describe('LarkFeishuTransport', () => {
     expect(transport.connectionState()).toBe('failed')
   })
 
+  it('restart closes the failed WebSocket client and connects with a fresh one', async () => {
+    const fake = createFakeSdk({ startErrors: [new Error('ws refused')] })
+    const transport = new LarkFeishuTransport({
+      appId: TEST_APP_ID,
+      appSecret: 'secret',
+      sdk: fake.sdk,
+      logger,
+      onEvent() {},
+    })
+
+    await expect(transport.start()).rejects.toThrow('ws refused')
+    expect(fake.state.startCalled).toBe(1)
+    await transport.restart()
+    expect(fake.state.closed).toHaveLength(1)
+    expect(fake.state.startCalled).toBe(2)
+    expect(transport.connectionState()).toBe('connected')
+    await transport.close()
+  })
+
+  it('restart ignores callbacks from the replaced WebSocket client', async () => {
+    const fake = createFakeSdk({ startErrors: [new Error('ws refused')] })
+    const transport = new LarkFeishuTransport({
+      appId: TEST_APP_ID,
+      appSecret: 'secret',
+      sdk: fake.sdk,
+      logger,
+      onEvent() {},
+    })
+    await expect(transport.start()).rejects.toThrow('ws refused')
+    const oldOptions = fake.state.wsOptions as {
+      onError?: (error: Error) => void
+      onReady?: () => void
+    }
+    await transport.restart()
+    expect(transport.connectionState()).toBe('connected')
+    // A late callback from the closed client must not flip the live state.
+    oldOptions.onError?.(new Error('stale'))
+    expect(transport.connectionState()).toBe('connected')
+    await transport.close()
+  })
+
   it('fails fast with a clear error for a malformed appId instead of staying starting forever', async () => {
     const fake = createFakeSdk()
     const transport = new LarkFeishuTransport({

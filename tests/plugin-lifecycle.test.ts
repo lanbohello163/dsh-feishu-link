@@ -68,6 +68,7 @@ function createFakeTransportFactory(result?: { startError?: Error; closeError?: 
     options: [] as LarkFeishuTransportOptions[],
     starts: 0,
     closes: 0,
+    restarts: 0,
     order: [] as string[],
     sentTexts: [] as Array<{ chatId: string; text: string }>,
     sentCards: [] as Array<{ chatId: string; card: Record<string, unknown> }>,
@@ -90,6 +91,10 @@ function createFakeTransportFactory(result?: { startError?: Error; closeError?: 
         calls.order.push('transport.close')
         if (result?.closeError !== undefined) throw result.closeError
         state.value = 'stopped'
+      },
+      async restart() {
+        calls.restarts++
+        state.value = 'connected'
       },
       connectionState: () => state.value,
       async replyText() {},
@@ -140,6 +145,49 @@ describe('plugin entry and lifecycle', () => {
 
     expect(factory.calls.starts).toBe(0)
     expect(env.logs.some(([, message]) => message.includes('AppSecret'))).toBe(true)
+  })
+
+  it('waits for a late-mounting credentials service to resolve the stored secret', async () => {
+    const env = createContext()
+    ;(env.ctx as unknown as { inject: unknown }).inject = () => {}
+    const factory = createFakeTransportFactory()
+    const config = Config({ appId: 'cli_test', allowUsers: ['ou_owner'] })
+    setTimeout(() => {
+      env.services.credentials = {
+        resolve: async (ref: string) => ref === 'FEISHU_APP_SECRET' ? { value: 'late-secret', source: 'file' } : undefined,
+      }
+    }, 30)
+
+    await apply(env.ctx as never, config, {
+      createTransport: factory.createTransport,
+      env: {},
+      credentialsWaitMs: 500,
+      connectionWatchIntervalMs: 0,
+    })
+
+    expect(factory.calls.options[0]?.appSecret).toBe('late-secret')
+    expect(factory.calls.starts).toBe(1)
+    await env.disposers[0]!()
+  })
+
+  it('restarts a terminally failed connection and stops restarting after disposal', async () => {
+    const env = createContext()
+    const factory = createFakeTransportFactory({ startError: new Error('ws down') })
+    const config = Config({ appId: 'cli_test', appSecret: 'secret', allowUsers: ['ou_owner'] })
+
+    await apply(env.ctx as never, config, {
+      createTransport: factory.createTransport,
+      env: {},
+      credentialsWaitMs: 0,
+      connectionWatchIntervalMs: 5,
+    })
+    await waitFor(() => factory.calls.restarts >= 1)
+    expect(factory.state.value).toBe('connected')
+
+    await env.disposers[0]!()
+    const restarts = factory.calls.restarts
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(factory.calls.restarts).toBe(restarts)
   })
 
   it('opens storage, creates the transport with the resolved secret, starts it, and registers cleanup', async () => {

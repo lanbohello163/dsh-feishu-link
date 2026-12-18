@@ -28,6 +28,7 @@ A DeepSeek Harness (DSH) Host plugin that bridges **Feishu China one-to-one chat
 - Proactive task summary card after a bridge task runs at least 30 seconds and finishes done/failed (even if the user switched away from the chat).
 - Cordis service `ctx.feishuBridge.sendMessage(targetChatId, content)` for other plugins/schedules to push a Feishu text message.
 - Card patch retries on Feishu rate-limit/429 responses with 500ms → 1s → 2s exponential backoff; WebSocket reconnect states remain logged.
+- Startup self-healing: during DSH startup/upgrade the plugin waits briefly for a late-mounting credentials service to resolve `AppSecret`; if the WebSocket reaches a terminal `failed` state, a watchdog recreates the SDK WS client with exponential backoff (no manual reload needed).
 
 ## Requirements
 

@@ -12,6 +12,8 @@ export declare const inject: string[];
 export interface FeishuTransportAdapter extends MessagingPort {
     start(): Promise<void>;
     close(): Promise<void>;
+    /** Replace the underlying long connection after a terminal failure (optional for test seams). */
+    restart?(): Promise<void>;
     replyCard(messageId: string, card: Record<string, unknown>): Promise<string>;
     patchCard(messageId: string, card: Record<string, unknown>): Promise<void>;
     sendTextToChat(chatId: string, text: string): Promise<void>;
@@ -58,6 +60,10 @@ export interface ApplyDependencies {
     createTransport?: (options: LarkFeishuTransportOptions) => FeishuTransportAdapter;
     env?: Readonly<Record<string, string | undefined>>;
     now?: () => number;
+    /** How long to wait for a late-mounting credentials service to resolve the stored secret. Default 10s; 0 disables. */
+    credentialsWaitMs?: number;
+    /** Watchdog interval for restarting a terminally failed Feishu WebSocket. Default 30s; 0 disables. */
+    connectionWatchIntervalMs?: number;
 }
 /**
  * Cordis Host entry. Missing credentials keep the plugin loaded and idle so

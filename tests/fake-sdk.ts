@@ -20,8 +20,11 @@ export function createFakeSdk(options: {
   replyResponse?: unknown
   reactionResponse?: unknown
   startError?: Error
+  /** Per-start failures consumed one at a time before a later start can succeed. */
+  startErrors?: Error[]
   readyOnStart?: boolean
 } = {}) {
+  const pendingStartErrors = [...(options.startErrors ?? [])]
   const state: FakeSdkState = {
     replies: [], created: [], patches: [], reactions: [], fileUploads: [], imageUploads: [],
     downloads: [], closed: [], startCalled: 0,
@@ -103,6 +106,8 @@ export function createFakeSdk(options: {
       state.startCalled++
       state.dispatcher = params.eventDispatcher
       if (options.startError !== undefined) throw options.startError
+      const transient = pendingStartErrors.shift()
+      if (transient !== undefined) throw transient
       if (options.readyOnStart !== false) this.onReady?.()
     }
     close(params?: Record<string, unknown>) {

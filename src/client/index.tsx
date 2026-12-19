@@ -53,6 +53,7 @@ interface Snapshot {
   connectionState: string
   configAvailable: boolean
   pinConsole: boolean
+  autoSendFiles: boolean
   syncMutationTasks: boolean
   mutationToolNames: string[]
   feishuTaskListGuid: string
@@ -74,6 +75,7 @@ interface Draft {
   approvalMode: 'feishu-first' | 'race'
   approvalTimeoutSec: string
   pinConsole: boolean
+  autoSendFiles: boolean
   syncMutationTasks: boolean
   mutationToolNames: string
   feishuTaskListGuid: string
@@ -93,6 +95,7 @@ function draftFrom(snapshot: Snapshot): Draft {
     approvalMode: snapshot.approvalMode,
     approvalTimeoutSec: String(snapshot.approvalTimeoutSec),
     pinConsole: snapshot.pinConsole,
+    autoSendFiles: snapshot.autoSendFiles,
     syncMutationTasks: snapshot.syncMutationTasks,
     mutationToolNames: snapshot.mutationToolNames.join(', '),
     feishuTaskListGuid: snapshot.feishuTaskListGuid,
@@ -304,6 +307,7 @@ export function ConfigurationPage(props: PageProps) {
       approvalMode: draft.approvalMode,
       approvalTimeoutSec: checked.timeout,
       pinConsole: draft.pinConsole,
+      autoSendFiles: draft.autoSendFiles,
       syncMutationTasks: draft.syncMutationTasks,
       mutationToolNames: draft.mutationToolNames.split(/[,\r\n]+/).map(name => name.trim()).filter(Boolean),
       feishuTaskListGuid: draft.feishuTaskListGuid.trim(),
@@ -549,6 +553,11 @@ export function ConfigurationPage(props: PageProps) {
         <input type="checkbox" checked={draft.pinConsole} disabled={busy}
           onChange={event => update('pinConsole', event.target.checked)} />
         在单聊顶部 Pin 常驻 DSH 控制台卡片（pinConsole）
+      </label>
+      <label className="fb-check">
+        <input type="checkbox" checked={draft.autoSendFiles} disabled={busy}
+          onChange={event => update('autoSendFiles', event.target.checked)} />
+        Agent 产出文件自动回传飞书（autoSendFiles：文档/图片/压缩包，每轮最多 5 个、单个不超过 10MB）
       </label>
       <hr className="fb-divider" />
       <h3 className="fb-subtitle">飞书 Task v2 双向联动（可选）</h3>

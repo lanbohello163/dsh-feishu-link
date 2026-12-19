@@ -60,7 +60,7 @@ export interface ApplyDependencies {
     createTransport?: (options: LarkFeishuTransportOptions) => FeishuTransportAdapter;
     env?: Readonly<Record<string, string | undefined>>;
     now?: () => number;
-    /** How long to wait for a late-mounting credentials service to resolve the stored secret. Default 10s; 0 disables. */
+    /** How long the background wait may poll for a late-mounted credentials service. Default 10s; 0 disables. apply() never blocks on it. */
     credentialsWaitMs?: number;
     /** Watchdog interval for restarting a terminally failed Feishu WebSocket. Default 30s; 0 disables. */
     connectionWatchIntervalMs?: number;

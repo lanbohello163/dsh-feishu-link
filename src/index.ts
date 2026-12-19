@@ -10,7 +10,7 @@ import {
   type DshAgentsPort,
 } from './bridge/dsh-agent-runtime.js'
 import { resolveAppSecret } from './connection/credentials.js'
-import { parseCardAction } from './connection/event-parser.js'
+import { createCardActionHandler } from './bridge/card-actions.js'
 import {
   LarkFeishuTransport,
   type LarkFeishuTransportOptions,
@@ -53,21 +53,6 @@ export { buildApprovalCard, buildTaskCard } from './renderer/card-builder.js'
 
 export const name = 'dsh-feishu-link'
 export const inject = ['agents', 'storageDomain']
-
-/** Immediate Feishu card-callback toast while the async action runs. */
-const CARD_ACTION_TOASTS: Readonly<Record<string, string>> = {
-  'task:stop': '正在停止任务…',
-  'session:new': '正在新建会话…',
-  'session:use': '正在切换会话…',
-  'session:list': '正在加载会话列表…',
-  'project:switch': '正在切换项目…',
-  'project:new': '正在新建项目会话…',
-  'project:sessions': '正在加载项目会话…',
-  'project:list': '正在加载项目列表…',
-  'skill:use': '已选择技能…',
-  'model:select': '正在切换模型…',
-  'console:refresh': '正在刷新控制台…',
-}
 
 export interface FeishuTransportAdapter extends MessagingPort {
   start(): Promise<void>
@@ -122,7 +107,7 @@ export interface ApplyDependencies {
   createTransport?: (options: LarkFeishuTransportOptions) => FeishuTransportAdapter
   env?: Readonly<Record<string, string | undefined>>
   now?: () => number
-  /** How long to wait for a late-mounting credentials service to resolve the stored secret. Default 10s; 0 disables. */
+  /** How long the background wait may poll for a late-mounted credentials service. Default 10s; 0 disables. apply() never blocks on it. */
   credentialsWaitMs?: number
   /** Watchdog interval for restarting a terminally failed Feishu WebSocket. Default 30s; 0 disables. */
   connectionWatchIntervalMs?: number
@@ -167,25 +152,6 @@ async function readStoredSecret(ctx: Context, refName: string): Promise<string |
   }
 }
 
-/**
- * During DSH startup other plugins (notably credentials) can mount after this
- * bundle applies. Retry briefly instead of treating the missing secret as a
- * permanent configuration error that leaves the plugin idle until reload.
- */
-async function waitForStoredSecret(ctx: Context, refName: string, waitMs: number): Promise<string | undefined> {
-  const first = await readStoredSecret(ctx, refName)
-  if (first !== undefined || waitMs <= 0) return first
-  // Test seams have no Cordis inject() and no late services; don't stall them.
-  if (typeof (ctx as unknown as { inject?: unknown }).inject !== 'function') return undefined
-  const deadline = Date.now() + waitMs
-  while (Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 250))
-    const next = await readStoredSecret(ctx, refName)
-    if (next !== undefined) return next
-  }
-  return undefined
-}
-
 async function describeSecret(
   ctx: Context,
   config: Pick<BridgeConfig, 'appSecret' | 'appSecretEnv'>,
@@ -222,13 +188,13 @@ export async function apply(
 ): Promise<void> {
   const env = deps.env ?? process.env
   const appId = config.appId.trim()
-  let storedSecret = await readStoredSecret(ctx, config.appSecretEnv)
-  if (storedSecret === undefined && resolveAppSecret(config, env) === undefined) {
-    storedSecret = await waitForStoredSecret(ctx, config.appSecretEnv, deps.credentialsWaitMs ?? 10_000)
-  }
-  const appSecret = storedSecret ?? resolveAppSecret(config, env)
   const hostLogger = ctx.logger as unknown as LoggerLike
-  const safeLogger = createSafeLogger(hostLogger, [config.appSecret, appSecret])
+  // Resolve only what is available right now. If the credentials service has
+  // not mounted yet, apply() returns immediately and a background wait starts
+  // the bridge once the stored secret appears (see the end of this function).
+  const initialSecret = await readStoredSecret(ctx, config.appSecretEnv) ?? resolveAppSecret(config, env)
+  const secretLiterals: Array<string | undefined> = [config.appSecret, initialSecret]
+  const safeLogger = createSafeLogger(hostLogger, secretLiterals)
   const recentLogs = new RecentLogBuffer(80, deps.now)
   const logFile = new RotatingLogFile()
   const logger = captureLogger(safeLogger, recentLogs, entry => logFile.append(entry))
@@ -247,6 +213,26 @@ export async function apply(
   let connectionWatchdog: ReturnType<typeof setInterval> | undefined
   let questionEventDisposer: (() => void) | undefined
   const connectionHistory: Array<{ at: number; state: string }> = []
+  let credentialWaitTimer: ReturnType<typeof setInterval> | undefined
+  let bridgeCleanup: (() => Promise<void>) | undefined
+  let activating = false
+  let activated = false
+
+  const stopCredentialWait = (): void => {
+    if (credentialWaitTimer !== undefined) {
+      clearInterval(credentialWaitTimer)
+      credentialWaitTimer = undefined
+    }
+  }
+
+  // Outer cleanup owns the closed flag and cancels a pending credential wait.
+  // bridgeCleanup (installed by activate) releases bridge resources.
+  const cleanup = async (): Promise<void> => {
+    if (closed) return
+    closed = true
+    stopCredentialWait()
+    await bridgeCleanup?.()
+  }
 
   const snapshotConfig = async (): Promise<ConfigRpcSnapshot> => {
     const secretInfo = await describeSecret(ctx, config, env)
@@ -268,6 +254,7 @@ export async function apply(
       approvalMode: config.approvalMode,
       approvalTimeoutSec: config.approvalTimeoutSec,
       pinConsole: config.pinConsole,
+      autoSendFiles: config.autoSendFiles,
       syncMutationTasks: config.syncMutationTasks,
       mutationToolNames: [...config.mutationToolNames],
       feishuTaskListGuid: config.feishuTaskListGuid,
@@ -309,6 +296,7 @@ export async function apply(
     if (patch.approvalMode !== undefined) fields.approvalMode = patch.approvalMode
     if (patch.approvalTimeoutSec !== undefined) fields.approvalTimeoutSec = patch.approvalTimeoutSec
     if (patch.pinConsole !== undefined) fields.pinConsole = patch.pinConsole
+    if (patch.autoSendFiles !== undefined) fields.autoSendFiles = patch.autoSendFiles
     if (patch.syncMutationTasks !== undefined) fields.syncMutationTasks = patch.syncMutationTasks
     if (patch.mutationToolNames !== undefined) fields.mutationToolNames = patch.mutationToolNames
     if (patch.feishuTaskListGuid !== undefined) fields.feishuTaskListGuid = patch.feishuTaskListGuid
@@ -340,17 +328,57 @@ export async function apply(
     logger.error('feishu-bridge: 未配置 appId；请在插件配置中填写飞书 App ID。')
     return
   }
-  if (appSecret === undefined) {
-    logger.error(
-      `feishu-bridge: 未配置 AppSecret；请填写 appSecret，或设置环境变量 ${config.appSecretEnv || 'FEISHU_APP_SECRET'}。`,
-    )
-    return
-  }
-  if (config.allowUsers.length === 0) {
-    logger.warn('feishu-bridge: allowUsers 为空，所有飞书消息都会被拒绝；请查看日志里的 open_id 后配置白名单。')
-  }
 
-  const domain = await ctx.storageDomain.open(feishuDomainSpec)
+  const activate = async (appSecret: string): Promise<void> => {
+    if (closed) return
+    secretLiterals.push(appSecret)
+    if (config.allowUsers.length === 0) {
+      logger.warn('feishu-bridge: allowUsers 为空，所有飞书消息都会被拒绝；请查看日志里的 open_id 后配置白名单。')
+    }
+    const domain = await ctx.storageDomain.open(feishuDomainSpec)
+    bridgeCleanup = async (): Promise<void> => {
+          appRegistration.cancel()
+          try {
+            questionEventDisposer?.()
+          } catch (error) {
+            logger.warn(`feishu-bridge: question listener dispose failed: ${messageOf(error)}`)
+          }
+          questionEventDisposer = undefined
+          if (connectionWatchdog !== undefined) {
+            clearInterval(connectionWatchdog)
+            connectionWatchdog = undefined
+          }
+          unprovide?.()
+          unprovide = undefined
+          try {
+            await approvalHub?.dispose()
+          } catch (error) {
+            logger.error(`feishu-bridge: 取消待审批请求失败：${messageOf(error)}`)
+          }
+          consoleManager?.dispose()
+          automationObserver?.dispose()
+          questionBroker?.dispose()
+          pairing?.dispose()
+          runtime?.dispose()
+          try {
+            await router?.shutdown()
+          } catch (error) {
+            logger.error(`feishu-bridge: 停止桥接任务失败：${messageOf(error)}`)
+          }
+          try {
+            await transport?.close()
+          } catch (error) {
+            logger.error(`feishu-bridge: 关闭飞书连接失败：${messageOf(error)}`)
+          }
+          try {
+            await domain.close()
+          } catch (error) {
+            logger.error(`feishu-bridge: 关闭持久化域失败：${messageOf(error)}`)
+          }
+          logger.info('feishu-bridge: unmounted')
+    }
+    try {
+
   const dedupe = createPersistentDedupe(
     domain.table('deliveries') as unknown as DedupeTableLike,
     deps.now ?? Date.now,
@@ -366,53 +394,6 @@ export async function apply(
   await pairing.initialize()
   let feishuTasks: FeishuTaskSync | undefined
 
-  const cleanup = async (): Promise<void> => {
-    if (closed) return
-    closed = true
-    appRegistration.cancel()
-    try {
-      questionEventDisposer?.()
-    } catch (error) {
-      logger.warn(`feishu-bridge: question listener dispose failed: ${messageOf(error)}`)
-    }
-    questionEventDisposer = undefined
-    if (connectionWatchdog !== undefined) {
-      clearInterval(connectionWatchdog)
-      connectionWatchdog = undefined
-    }
-    unprovide?.()
-    unprovide = undefined
-    try {
-      await approvalHub?.dispose()
-    } catch (error) {
-      logger.error(`feishu-bridge: 取消待审批请求失败：${messageOf(error)}`)
-    }
-    consoleManager?.dispose()
-    automationObserver?.dispose()
-    questionBroker?.dispose()
-    pairing?.dispose()
-    runtime?.dispose()
-    try {
-      await router?.shutdown()
-    } catch (error) {
-      logger.error(`feishu-bridge: 停止桥接任务失败：${messageOf(error)}`)
-    }
-    try {
-      await transport?.close()
-    } catch (error) {
-      logger.error(`feishu-bridge: 关闭飞书连接失败：${messageOf(error)}`)
-    }
-    try {
-      await domain.close()
-    } catch (error) {
-      logger.error(`feishu-bridge: 关闭持久化域失败：${messageOf(error)}`)
-    }
-    logger.info('feishu-bridge: unmounted')
-  }
-  // Register before constructing other resources so a failed activation closes the already-opened domain.
-  ctx.effect(() => cleanup, 'feishu-bridge: connection and storage')
-
-  try {
     const validateModel = async (selection: Readonly<{ provider: string; model: string }>): Promise<void> => {
       const llm = optionalService(ctx, 'llm') as {
         resolveCallConfig?: (selection: { provider: string; model: string }) => Promise<unknown>
@@ -573,99 +554,16 @@ export async function apply(
         activeRuntime.setApprovalBinding(chatId, binding.sessionId)
       }
     }
-    cardActionHandler = (rawEvent: unknown) => {
-      const parsed = parseCardAction(rawEvent)
-      if (parsed === null) return undefined
-      if (!canOperate(parsed.operatorOpenId)) {
-        logger.warn(`feishu-bridge: ignored card action from non-whitelisted operator ${parsed.operatorOpenId}`)
-        return undefined
-      }
-      if (parsed.value.action === 'approval:decide') {
-        const settled = approvalHub?.handleButton({ operatorOpenId: parsed.operatorOpenId, value: parsed.value }) === true
-        return settled
-          ? { toast: { type: 'success', content: '已提交审批' } }
-          : { toast: { type: 'warning', content: '审批已处理或已过期' } }
-      }
-      if (parsed.value.action === 'task:stop') {
-        void router!.handleCardStop(parsed.chatId).then(async (stopped) => {
-          if (!stopped) await activeTransport.sendTextToChat(parsed.chatId, '当前没有正在运行的任务。')
-        }).catch((error: unknown) => {
-          logger.warn(`feishu-bridge: card stop action failed: ${messageOf(error)}`)
-        })
-      } else if (parsed.value.action === 'session:new') {
-        void router!.handleCardNew(parsed.chatId, {
-          ...(parsed.value.workspaceId === undefined ? {} : { workspaceId: parsed.value.workspaceId }),
-          ...(parsed.value.cwd === undefined ? {} : { cwd: parsed.value.cwd }),
-        }).then(async (result) => {
-          await activeTransport.sendTextToChat(parsed.chatId, result.message)
-        }).catch((error: unknown) => {
-          logger.warn(`feishu-bridge: card new-session action failed: ${messageOf(error)}`)
-        })
-      } else if (parsed.value.action === 'project:switch' && parsed.value.workspaceId !== undefined) {
-        void router!.handleWorkspaceSwitch(parsed.chatId, parsed.value.workspaceId).then(async (result) => {
-          await activeTransport.sendTextToChat(parsed.chatId, result.message)
-        }).catch((error: unknown) => {
-          logger.warn(`feishu-bridge: workspace switch action failed: ${messageOf(error)}`)
-        })
-      } else if (parsed.value.action === 'project:new' && parsed.value.workspaceId !== undefined) {
-        void router!.handleWorkspaceNew(parsed.chatId, parsed.value.workspaceId).then(async (result) => {
-          await activeTransport.sendTextToChat(parsed.chatId, result.message)
-        }).catch((error: unknown) => {
-          logger.warn(`feishu-bridge: workspace new-session action failed: ${messageOf(error)}`)
-        })
-      } else if (parsed.value.action === 'project:sessions' && parsed.value.workspaceId !== undefined) {
-        void router!.handleWorkspaceView(parsed.chatId, parsed.value.workspaceId).then(async (result) => {
-          if (result.ok && result.card !== undefined) {
-            await activeTransport.sendCardToChat(parsed.chatId, result.card)
-          } else if (result.message !== undefined) {
-            await activeTransport.sendTextToChat(parsed.chatId, result.message)
-          }
-        }).catch((error: unknown) => {
-          logger.warn(`feishu-bridge: workspace sessions action failed: ${messageOf(error)}`)
-        })
-      } else if (parsed.value.action === 'session:use' && parsed.value.sessionId !== undefined) {
-        void router!.handleSessionSwitch(parsed.chatId, parsed.value.sessionId).then(async (result) => {
-          await activeTransport.sendTextToChat(parsed.chatId, result.message)
-        }).catch((error: unknown) => {
-          logger.warn(`feishu-bridge: session switch action failed: ${messageOf(error)}`)
-        })
-      } else if (parsed.value.action === 'project:list') {
-        void router!.handleProjectsView(parsed.chatId).then(async (card) => {
-          await activeTransport.sendCardToChat(parsed.chatId, card)
-        }).catch((error: unknown) => {
-          logger.warn(`feishu-bridge: projects open action failed: ${messageOf(error)}`)
-        })
-      } else if (parsed.value.action === 'session:list') {
-        void router!.handleSessionListView(parsed.chatId).then(async (card) => {
-          await activeTransport.sendCardToChat(parsed.chatId, card)
-        }).catch((error: unknown) => {
-          logger.warn(`feishu-bridge: session list action failed: ${messageOf(error)}`)
-        })
-      } else if (parsed.value.action === 'skill:use' && typeof parsed.value.skillName === 'string') {
-        void router!.handleSkillPick(parsed.chatId, parsed.value.skillName).then(async (result) => {
-          await activeTransport.sendTextToChat(parsed.chatId, result.message)
-        }).catch((error: unknown) => {
-          logger.warn(`feishu-bridge: skill use card action failed: ${messageOf(error)}`)
-        })
-      } else if (parsed.value.action === 'model:select'
-        && typeof parsed.value.provider === 'string' && typeof parsed.value.model === 'string') {
-        void router!.handleModelPick(parsed.chatId, parsed.value.provider, parsed.value.model).then(async (result) => {
-          await activeTransport.sendTextToChat(parsed.chatId, result.message)
-        }).catch((error: unknown) => {
-          logger.warn(`feishu-bridge: model select action failed: ${messageOf(error)}`)
-        })
-      } else if (parsed.value.action.startsWith('question:')) {
-        void questionBroker!.handleAction(parsed.chatId, parsed.value).catch((error: unknown) => {
-          logger.warn(`feishu-bridge: question card action failed: ${messageOf(error)}`)
-        })
-      } else if (parsed.value.action === 'console:refresh') {
-        void consoleManager?.flush(parsed.chatId).catch((error: unknown) => {
-          logger.warn(`feishu-bridge: console refresh action failed: ${messageOf(error)}`)
-        })
-      }
-      const toast = CARD_ACTION_TOASTS[parsed.value.action]
-      return toast === undefined ? undefined : { toast: { type: 'info', content: toast } }
-    }
+    cardActionHandler = createCardActionHandler({
+      router: router!,
+      approvalHub,
+      questionBroker,
+      consoleManager,
+      sendText: async (chatId, text) => { await activeTransport.sendTextToChat(chatId, text) },
+      sendCard: async (chatId, card) => await activeTransport.sendCardToChat(chatId, card),
+      canOperate,
+      logger,
+    })
     unprovide = ctx.provide('feishuBridge', {
       status: () => ({
         connectionState: activeTransport.connectionState(),
@@ -783,4 +681,65 @@ export async function apply(
     await cleanup()
     throw error
   }
+  }
+
+  // Register before activating so an early disposal releases resources.
+  ctx.effect(() => cleanup, 'feishu-bridge: connection and storage')
+
+  if (initialSecret !== undefined) {
+    try {
+      await activate(initialSecret)
+    } catch (error) {
+      await cleanup()
+      throw error
+    }
+    return
+  }
+
+  // The credentials service may mount after this plugin (DSH startup/upgrade).
+  // Wait in the background instead of blocking host startup: the timer is
+  // unref-ed, cancelled on disposal, and activation happens only once a
+  // stored secret is resolved before the deadline.
+  const waitMs = deps.credentialsWaitMs ?? 10_000
+  const canWait = typeof (ctx as unknown as { inject?: unknown }).inject === 'function'
+  if (waitMs <= 0 || !canWait) {
+    logger.error(
+      `feishu-bridge: 未配置 AppSecret；请填写 appSecret，或设置环境变量 ${config.appSecretEnv || 'FEISHU_APP_SECRET'}。`,
+    )
+    return
+  }
+  logger.warn(`feishu-bridge: AppSecret 尚未就绪，后台等待 credentials 服务（最多 ${Math.round(waitMs / 1000)}s）…`)
+  const deadline = Date.now() + waitMs
+  let waitBusy = false
+  credentialWaitTimer = setInterval(() => {
+    if (closed || activating || activated || waitBusy) return
+    if (Date.now() >= deadline) {
+      stopCredentialWait()
+      logger.error(
+        `feishu-bridge: 未配置 AppSecret；请填写 appSecret，或设置环境变量 ${config.appSecretEnv || 'FEISHU_APP_SECRET'}。`,
+      )
+      return
+    }
+    waitBusy = true
+    void (async () => {
+      try {
+        const secret = await readStoredSecret(ctx, config.appSecretEnv)
+        if (secret === undefined || closed || activating || activated) return
+        stopCredentialWait()
+        activating = true
+        try {
+          await activate(secret)
+          activated = true
+        } catch (error) {
+          logger.error(`feishu-bridge: 延迟启动失败：${messageOf(error)}`)
+          await cleanup()
+        } finally {
+          activating = false
+        }
+      } finally {
+        waitBusy = false
+      }
+    })()
+  }, 250)
+  credentialWaitTimer.unref?.()
 }

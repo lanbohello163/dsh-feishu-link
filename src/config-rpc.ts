@@ -17,6 +17,7 @@ export interface ConfigRpcSnapshot {
   connectionState: string
   configAvailable: boolean
   pinConsole: boolean
+  autoSendFiles: boolean
   syncMutationTasks: boolean
   mutationToolNames: string[]
   feishuTaskListGuid: string
@@ -39,6 +40,7 @@ export interface ConfigRpcPatch {
   approvalMode?: 'feishu-first' | 'race'
   approvalTimeoutSec?: number
   pinConsole?: boolean
+  autoSendFiles?: boolean
   syncMutationTasks?: boolean
   mutationToolNames?: string[]
   feishuTaskListGuid?: string
@@ -130,6 +132,10 @@ export function validateConfigPatch(value: unknown): ConfigRpcPatch {
   if (record.pinConsole !== undefined) {
     if (typeof record.pinConsole !== 'boolean') throw new Error('pinConsole 必须是布尔值')
     patch.pinConsole = record.pinConsole
+  }
+  if (record.autoSendFiles !== undefined) {
+    if (typeof record.autoSendFiles !== 'boolean') throw new Error('autoSendFiles 必须是布尔值')
+    patch.autoSendFiles = record.autoSendFiles
   }
   if (record.syncMutationTasks !== undefined) {
     if (typeof record.syncMutationTasks !== 'boolean') throw new Error('syncMutationTasks 必须是布尔值')

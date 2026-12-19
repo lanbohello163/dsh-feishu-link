@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { mkdtemp, mkdir, readFile, realpath, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SessionRouter, type AgentRuntime, type ModelOffer, type PromptObserver, type PromptProgress, type RoutedAgent, type RunningWatch } from '../src/router/session-router.js'
@@ -171,6 +171,7 @@ function setup(store = new Map<string, BindingRecord>(), extras: {
   welcomeStore?: { has(chatId: string): boolean; mark(chatId: string): Promise<void> | void }
   diagnostics?: DiagnosticsPort
   streaming?: boolean
+  autoSendFiles?: boolean
 } = {}) {
   const runtime = new FakeRuntime()
   const messaging = new RichMessaging()
@@ -189,6 +190,7 @@ function setup(store = new Map<string, BindingRecord>(), extras: {
     ...(extras.notifyThresholdMs === undefined ? {} : { notifyThresholdMs: extras.notifyThresholdMs }),
     ...(extras.welcomeStore === undefined ? {} : { welcomeStore: extras.welcomeStore }),
     ...(extras.diagnostics === undefined ? {} : { diagnostics: extras.diagnostics }),
+    ...(extras.autoSendFiles === undefined ? {} : { autoSendFiles: extras.autoSendFiles }),
     logger: { info() {}, warn() {}, error() {} },
   })
   return { router, runtime, messaging, store }
@@ -1027,5 +1029,46 @@ describe('SessionRouter M2 streaming and media', () => {
     expect(result.ok).toBe(true)
     expect(result.message).toContain('ds/deepseek-v4-flash')
     expect(runtime.selectedModels).toEqual([{ agentId: agent.id, provider: 'ds', model: 'deepseek-v4-flash' }])
+  })
+
+  it('auto-sends shareable files produced by the Agent after a completed turn', async () => {
+    const { router, runtime, messaging } = setup()
+    await writeFile(join(root, 'report.md'), '# report content')
+    await writeFile(join(root, 'diagram.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    await writeFile(join(root, 'source.ts'), 'export const x = 1')
+    runtime.promptHandler = () => ({
+      kind: 'completed',
+      text: '已完成报告',
+      files: [join(root, 'report.md'), join(root, 'diagram.png'), join(root, 'source.ts')],
+    })
+
+    await router.handleMessage(message('om_files', '请生成报告'))
+    await router.whenIdle('chat-1')
+
+    expect(messaging.files.map(file => file.fileName)).toEqual(['report.md', 'diagram.png'])
+    expect(messaging.files[0]!.buffer.toString()).toBe('# report content')
+    expect(JSON.stringify(messaging.patches.at(-1)?.card ?? {})).toContain('已完成报告')
+  })
+
+  it('also auto-sends produced files without streaming cards', async () => {
+    const { router, runtime, messaging } = setup(new Map(), { streaming: false })
+    await writeFile(join(root, 'report-plain.md'), '# plain')
+    runtime.promptHandler = () => ({
+      kind: 'completed', text: 'done', files: [join(root, 'report-plain.md')],
+    })
+    await router.handleMessage(message('om_files_plain', '写一个文件'))
+    await router.whenIdle('chat-1')
+    expect(messaging.files.map(file => file.fileName)).toEqual(['report-plain.md'])
+  })
+
+  it('does not auto-send produced files when autoSendFiles is disabled', async () => {
+    const { router, runtime, messaging } = setup(new Map(), { autoSendFiles: false })
+    await writeFile(join(root, 'report-off.md'), '# off')
+    runtime.promptHandler = () => ({
+      kind: 'completed', text: 'done', files: [join(root, 'report-off.md')],
+    })
+    await router.handleMessage(message('om_files_off', '写一个文件'))
+    await router.whenIdle('chat-1')
+    expect(messaging.files).toHaveLength(0)
   })
 })

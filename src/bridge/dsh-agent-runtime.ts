@@ -15,6 +15,7 @@ import type {
 } from '../router/session-router.js'
 import type { TaskTodoView, ToolCallView } from '../renderer/card-builder.js'
 import type { AgentSkillSummary, PromptOutcome, SessionSummary, WorkspaceSummary } from '../types.js'
+import { extractProducedFilePaths } from '../renderer/produced-files.js'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -205,6 +206,8 @@ export function promptOutcomeFromEvents(
   baselineSeq: number,
 ): PromptOutcome {
   const fresh = events.filter(event => event.seq > baselineSeq)
+  const producedFiles = extractProducedFilePaths(fresh)
+  const fileField = producedFiles.length > 0 ? { files: producedFiles } : {}
   const lastTurnEnd = fresh.findLast(event => event.type === 'turn/end')
   const reason = recordOf(recordOf(lastTurnEnd?.data)?.reason)
 
@@ -231,10 +234,10 @@ export function promptOutcomeFromEvents(
     const content = recordOf(recordOf(event.data)?.message)?.content
     if (!Array.isArray(content)) continue
     const text = extractTextContent(content as readonly ContentBlock[], { separator: '\n', trim: true })
-    if (text.length > 0) return { kind: 'completed', text }
+    if (text.length > 0) return { kind: 'completed', text, ...fileField }
   }
 
-  return { kind: 'empty' }
+  return { kind: 'empty', ...fileField }
 }
 
 function turnNumberOf(event: DshSessionEventLike | undefined): number | undefined {

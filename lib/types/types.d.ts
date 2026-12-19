@@ -70,8 +70,10 @@ export interface BindingRecord {
 export type PromptOutcome = {
     kind: 'completed';
     text: string;
+    files?: string[];
 } | {
     kind: 'empty';
+    files?: string[];
 } | {
     kind: 'cancelled';
     reason?: string;

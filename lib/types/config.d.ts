@@ -11,6 +11,8 @@ export interface Config {
     approvalMode: 'feishu-first' | 'race';
     approvalTimeoutSec: number;
     pinConsole: boolean;
+    /** Auto-send shareable files (docs/images/archives) the Agent produced in a turn. */
+    autoSendFiles: boolean;
     syncMutationTasks: boolean;
     mutationToolNames: string[];
     feishuTaskListGuid: string;
@@ -30,6 +32,7 @@ export declare const Config: Schema<Schemastery.ObjectS<NoInfer<{
     approvalMode: Schema<"feishu-first" | "race", "feishu-first" | "race", "defined">;
     approvalTimeoutSec: Schema<number, number, "defined">;
     pinConsole: Schema<boolean, boolean, "defined">;
+    autoSendFiles: Schema<boolean, boolean, "defined">;
     syncMutationTasks: Schema<boolean, boolean, "defined">;
     mutationToolNames: Schema<string[], string[], "defined">;
     feishuTaskListGuid: Schema<string, string, "defined">;
@@ -47,6 +50,7 @@ export declare const Config: Schema<Schemastery.ObjectS<NoInfer<{
     approvalMode: Schema<"feishu-first" | "race", "feishu-first" | "race", "defined">;
     approvalTimeoutSec: Schema<number, number, "defined">;
     pinConsole: Schema<boolean, boolean, "defined">;
+    autoSendFiles: Schema<boolean, boolean, "defined">;
     syncMutationTasks: Schema<boolean, boolean, "defined">;
     mutationToolNames: Schema<string[], string[], "defined">;
     feishuTaskListGuid: Schema<string, string, "defined">;

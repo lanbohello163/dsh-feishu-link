@@ -15,6 +15,7 @@ describe('plugin Config', () => {
     expect(config.approvalMode).toBe('feishu-first')
     expect(config.approvalTimeoutSec).toBe(120)
     expect(config.pinConsole).toBe(true)
+    expect(config.autoSendFiles).toBe(true)
     expect(config.syncMutationTasks).toBe(false)
     expect(config.mutationToolNames).toEqual(['bash', 'pwsh', 'write', 'edit', 'apply_patch'])
     expect(config.feishuTaskListGuid).toBe('')

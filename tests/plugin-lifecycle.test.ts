@@ -152,7 +152,7 @@ describe('plugin entry and lifecycle', () => {
     expect(env.logs.some(([, message]) => message.includes('AppSecret'))).toBe(true)
   })
 
-  it('waits for a late-mounting credentials service to resolve the stored secret', async () => {
+  it('resolves a late-mounting credentials service in the background without blocking apply', async () => {
     const env = createContext()
     ;(env.ctx as unknown as { inject: unknown }).inject = () => {}
     const factory = createFakeTransportFactory()
@@ -170,9 +170,36 @@ describe('plugin entry and lifecycle', () => {
       connectionWatchIntervalMs: 0,
     })
 
+    // apply() returned immediately: the credentials service mounted 30ms later.
+    expect(factory.calls.starts).toBe(0)
+    await waitFor(() => factory.calls.starts === 1)
     expect(factory.calls.options[0]?.appSecret).toBe('late-secret')
     expect(factory.calls.starts).toBe(1)
     await env.disposers[0]!()
+  })
+
+  it('cancels the background credential wait when disposed before the secret appears', async () => {
+    const env = createContext()
+    ;(env.ctx as unknown as { inject: unknown }).inject = () => {}
+    const factory = createFakeTransportFactory()
+    const config = Config({ appId: 'cli_0123456789abcdef', allowUsers: ['ou_owner'] })
+    setTimeout(() => {
+      env.services.credentials = {
+        resolve: async (ref: string) => ref === 'FEISHU_APP_SECRET' ? { value: 'too-late-secret', source: 'file' } : undefined,
+      }
+    }, 120)
+
+    await apply(env.ctx as never, config, {
+      createTransport: factory.createTransport,
+      env: {},
+      credentialsWaitMs: 500,
+      connectionWatchIntervalMs: 0,
+    })
+    expect(factory.calls.starts).toBe(0)
+    await env.disposers[0]!()
+    await new Promise(resolve => setTimeout(resolve, 250))
+    expect(factory.calls.starts).toBe(0)
+    expect(factory.calls.options).toHaveLength(0)
   })
 
   it('restarts a terminally failed connection and stops restarting after disposal', async () => {

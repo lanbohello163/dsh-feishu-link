@@ -15,6 +15,7 @@ export interface ConfigRpcSnapshot {
     connectionState: string;
     configAvailable: boolean;
     pinConsole: boolean;
+    autoSendFiles: boolean;
     syncMutationTasks: boolean;
     mutationToolNames: string[];
     feishuTaskListGuid: string;
@@ -48,6 +49,7 @@ export interface ConfigRpcPatch {
     approvalMode?: 'feishu-first' | 'race';
     approvalTimeoutSec?: number;
     pinConsole?: boolean;
+    autoSendFiles?: boolean;
     syncMutationTasks?: boolean;
     mutationToolNames?: string[];
     feishuTaskListGuid?: string;

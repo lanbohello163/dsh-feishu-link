@@ -65,7 +65,7 @@ describe('registerConfigRpc', () => {
       credentialsAvailable: true, defaultCwd: 'D:/work', allowedWorkspaces: [], streaming: true,
       approvalMode: 'feishu-first', approvalTimeoutSec: 120, connectionState: 'stopped',
       configAvailable: true, pairedUsers: [],
-      pinConsole: true, syncMutationTasks: false,
+      pinConsole: true, autoSendFiles: true, syncMutationTasks: false,
       mutationToolNames: ['bash', 'pwsh', 'write', 'edit', 'apply_patch'],
       feishuTaskListGuid: '', feishuTaskMaxCompleted: 20,
     }

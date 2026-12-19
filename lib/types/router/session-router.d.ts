@@ -84,6 +84,7 @@ export interface MessagingPort {
     sendTextToChat?(chatId: string, text: string): Promise<void>;
     sendCardToChat?(chatId: string, card: Record<string, unknown>): Promise<unknown>;
     sendFile?(messageId: string, content: Buffer, fileName: string): Promise<void>;
+    sendImage?(messageId: string, content: Buffer, fileName: string): Promise<void>;
     downloadMedia?(messageId: string, attachment: IncomingAttachment, destination: string): Promise<void>;
 }
 export interface SessionRouterOptions {
@@ -106,6 +107,8 @@ export interface SessionRouterOptions {
     questions?: PendingQuestionPort;
     /** One-time onboarding marker per chat (e.g. backed by the deliveries store). */
     welcomeStore?: WelcomeStore;
+    /** Auto-send shareable files the Agent produced during a Feishu-driven turn (default true). */
+    autoSendFiles?: boolean;
     /** Environment facts and report writer for the `/diag` command. */
     diagnostics?: DiagnosticsPort;
 }
@@ -135,6 +138,7 @@ export declare class SessionRouter {
     private readonly feishuTasks;
     private readonly questions;
     private readonly welcomeStore;
+    private readonly autoSendFiles;
     private readonly diagnostics;
     private readonly welcomedChats;
     private readonly waitingApprovalChats;
@@ -192,6 +196,12 @@ export declare class SessionRouter {
     private comparableDefaultCwd;
     private findWorkspace;
     private createBoundAgent;
+    /**
+     * Auto-send shareable files the Agent produced during this turn (docs,
+     * images, archives). Source-code edits are filtered out; limits keep a
+     * runaway turn from flooding the chat. Never throws.
+     */
+    private sendProducedFiles;
     private finalizeTrackedTask;
     private handleCommand;
     private busy;

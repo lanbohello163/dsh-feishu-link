@@ -35,6 +35,9 @@ A DeepSeek Harness (DSH) Host plugin that bridges **Feishu China one-to-one chat
 - `/model` with no argument shows a model picker card from DSH's `modelController` catalogue; `/model provider/model` still switches directly.
 - The watchdog now also restarts connections stuck in `starting` for 60s; permanent Feishu-task sync errors (404/403 etc.) stop retrying; `/help` has richer examples.
 - **QR binding (default)**: the settings page's Connect Feishu section scans a Feishu QR to create/bind an app and saves credentials automatically; the manual AppID/AppSecret mode remains available.
+- **Auto-return of Agent-produced files**: documents, images and archives written by `write` / `edit` / `apply_patch` during a Feishu-initiated turn are sent back to the chat after the turn completes (max 5 files, ≤10 MB each, ≤20 MB total). Source code/config/dotfiles and `node_modules`, `.git`, `coverage` are skipped. New setting `autoSendFiles` (default `true`) in the settings page. Only Feishu-initiated turns are covered; observed Desktop-started turns do not auto-send files.
+- **Non-blocking startup**: `apply()` no longer awaits the credential wait. A late-mounting credentials service is polled by a background unref timer for `credentialsWaitMs` (default 10s) and the bridge activates when the secret appears; disposal cancels the wait.
+- **Release automation**: see "Release and GitHub Releases" below.
 
 ## Requirements
 
@@ -132,6 +135,12 @@ pnpm build
 
 The built package entry is `lib/index.js` with declarations under `lib/types/`. The bundle patch inserts row `dsh-feishu-link` with package name `dsh-feishu-link`.
 
+### Release and GitHub Releases
+
+- Release notes live in [`CHANGELOG.md`](CHANGELOG.md) (one `## [x.y.z]` section per version).
+- `pnpm release <version>` requires a clean worktree, checks the CHANGELOG section, writes the `package.json` version, runs typecheck/test/build, commits `chore: release v<version>`, creates and pushes tag `v<version>`, then runs `npm publish --registry=https://registry.npmjs.org`. Flags: `--skip-publish`, `--skip-tests`, `--dry-run`.
+- Pushing a `v*` tag triggers `.github/workflows/release.yml`, which verifies the tag matches `package.json`, runs the tests/build, and creates or updates the GitHub Release using that CHANGELOG section.
+
 ## Additional features
 
 - **Pinned "DSH Console" card**: `pinConsole` (default `true`). Sent and pinned after the first binding/next message; shows project, session title, cwd, model, run state, connection state, with buttons for Switch project / Switch session / New session / Stop task / Refresh. Patched with a 300ms debounce only on binding changes, `agent/status` transitions, approval enter/leave, `/model`, and connection-state changes (no polling). If the user unpins it or the card cannot be patched, it is rebuilt and re-pinned; when pinning is forbidden it degrades to patching the existing card. `consoleMessageId` is persisted in the binding and preserved across project/session switches.
@@ -158,6 +167,6 @@ The built package entry is `lib/index.js` with declarations under `lib/types/`. 
 
 - Group chats are not supported.
 - Streaming cards are patch-throttled, not Feishu native token-by-token streaming mode; very fast deltas are coalesced by design.
-- Arbitrary Agent-produced images/files are not auto-discovered from tool output. Long final answers are automatically uploaded; the transport exposes image/file upload helpers for later proactive media work.
+- Agent-produced file auto-send only understands arguments of file-writing tools (`write` / `edit` / `apply_patch`) and shareable extensions (documents/images/archives). Files created only by shell commands, source-code edits, and Desktop-started (watched) turns are not auto-sent. Long final answers still become a `.md` attachment.
 - Proactive summary cards are sent for done/failed tasks whose duration reaches 30 seconds; ordinary task results are shown in the streaming card.
-- Deduplication is in memory and lasts ten minutes; after a DSH restart Feishu may redeliver recent events, but the persisted chat binding still recovers the original session.
+- Dedupe entries are persisted in the `deliveries` table (10-minute TTL, survives restarts); a redelivery after the TTL may still run again.

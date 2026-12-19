@@ -40,6 +40,7 @@ import type { PairingService } from '../gateway/pairing.js'
 import type { FeishuTaskSync } from '../tasks/feishu-task-sync.js'
 import { extractFeishuTaskGuid } from '../tasks/feishu-task-link.js'
 import type { PendingQuestionPort } from '../questions/question-broker.js'
+import { collectDeliverableFiles } from '../renderer/produced-files.js'
 import {
   formatDiagnosticReport,
   type DiagnosticReport,
@@ -135,6 +136,7 @@ export interface MessagingPort {
   sendTextToChat?(chatId: string, text: string): Promise<void>
   sendCardToChat?(chatId: string, card: Record<string, unknown>): Promise<unknown>
   sendFile?(messageId: string, content: Buffer, fileName: string): Promise<void>
+  sendImage?(messageId: string, content: Buffer, fileName: string): Promise<void>
   downloadMedia?(messageId: string, attachment: IncomingAttachment, destination: string): Promise<void>
 }
 
@@ -156,6 +158,8 @@ export interface SessionRouterOptions {
   questions?: PendingQuestionPort
   /** One-time onboarding marker per chat (e.g. backed by the deliveries store). */
   welcomeStore?: WelcomeStore
+  /** Auto-send shareable files the Agent produced during a Feishu-driven turn (default true). */
+  autoSendFiles?: boolean
   /** Environment facts and report writer for the `/diag` command. */
   diagnostics?: DiagnosticsPort
 }
@@ -276,6 +280,7 @@ export class SessionRouter {
   private readonly feishuTasks: FeishuTaskSync | undefined
   private readonly questions: PendingQuestionPort | undefined
   private readonly welcomeStore: WelcomeStore | undefined
+  private readonly autoSendFiles: boolean
   private readonly diagnostics: DiagnosticsPort | undefined
   private readonly welcomedChats = new Set<string>()
   private readonly waitingApprovalChats = new Set<string>()
@@ -303,6 +308,7 @@ export class SessionRouter {
     this.feishuTasks = options.feishuTasks
     this.questions = options.questions
     this.welcomeStore = options.welcomeStore
+    this.autoSendFiles = options.autoSendFiles ?? true
     this.diagnostics = options.diagnostics
   }
 
@@ -1001,6 +1007,9 @@ export class SessionRouter {
             if (output !== undefined) await rm(output.path, { force: true }).catch(() => {})
           }
         }
+        if (outcome.kind === 'completed' || outcome.kind === 'empty') {
+          await this.sendProducedFiles(message, cwd, outcome.files)
+        }
         return
       }
 
@@ -1021,6 +1030,9 @@ export class SessionRouter {
           await this.reply(message.messageId, `❌ Agent 执行失败：${outcome.message}`)
           await this.finalizeTrackedTask(task, 'failed', { summary: `Agent 执行失败：${outcome.message}`, error: outcome.message })
           break
+      }
+      if (outcome.kind === 'completed' || outcome.kind === 'empty') {
+        await this.sendProducedFiles(message, cwd, outcome.files)
       }
     } catch (error) {
       this.logger.error(`feishu-bridge: failed to process message: ${errorMessage(error)}`)
@@ -1101,6 +1113,42 @@ export class SessionRouter {
       agent,
       cwd,
       ...(workspaceId === undefined ? {} : { workspaceId }),
+    }
+  }
+
+  /**
+   * Auto-send shareable files the Agent produced during this turn (docs,
+   * images, archives). Source-code edits are filtered out; limits keep a
+   * runaway turn from flooding the chat. Never throws.
+   */
+  private async sendProducedFiles(
+    message: IncomingMessage,
+    cwd: string,
+    candidates: readonly string[] | undefined,
+  ): Promise<void> {
+    if (candidates === undefined || candidates.length === 0) return
+    if (!this.autoSendFiles) return
+    if (this.messaging.sendFile === undefined && this.messaging.sendImage === undefined) return
+    let collected: Awaited<ReturnType<typeof collectDeliverableFiles>>
+    try {
+      collected = await collectDeliverableFiles(candidates, cwd)
+    } catch (error) {
+      this.logger.warn(`feishu-bridge: collecting produced files failed: ${errorMessage(error)}`)
+      return
+    }
+    for (const file of collected.files) {
+      try {
+        if (file.image && this.messaging.sendImage !== undefined) {
+          await this.messaging.sendImage(message.messageId, file.buffer, file.fileName)
+        } else if (this.messaging.sendFile !== undefined) {
+          await this.messaging.sendFile(message.messageId, file.buffer, file.fileName)
+        }
+      } catch (error) {
+        this.logger.warn(`feishu-bridge: sending produced file failed (${file.fileName}): ${errorMessage(error)}`)
+      }
+    }
+    if (collected.skipped.length > 0) {
+      this.logger.info(`feishu-bridge: ${collected.skipped.length} produced file(s) skipped by auto-send filters`)
     }
   }
 

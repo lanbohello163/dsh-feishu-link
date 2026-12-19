@@ -36,6 +36,9 @@
 - `/model` 不带参数显示模型选择卡片（来自 DSH `modelController` 的可路由模型目录），点按钮直接切换；带 `provider/model` 参数仍可直接切换。
 - 看门狗也会重启卡在 `starting` 超过 60 秒的连接；Feishu 任务同步遇到 404/403 等永久错误会标记结束、不再每次启动重试；`/help` 增加了事件说明与上手示例。
 - **扫码绑定（默认）**：设置页「连接飞书」默认用飞书扫码创建/绑定应用，凭证自动保存并重载；「手动配置 AppID / AppSecret」模式保留，供已有自建应用使用。
+- **Agent 产出文件自动回传**：一轮对话中 Agent 用 `write` / `edit` / `apply_patch` 等写文件工具产出的文档、图片、压缩包会在回合结束后自动发回原聊天（每轮最多 5 个、单个 ≤10 MB、总计 ≤20 MB）。源代码/配置/点文件与 `node_modules`、`.git`、`coverage` 自动跳过。新配置项 `autoSendFiles`（默认 `true`）可在设置页关闭。仅对飞书发起的回合生效（观察桌面端已开始的回合不会回传文件）。
+- **非阻塞启动**：`apply()` 不再 await 凭据等待；credentials 服务晚挂载时由后台 unref 定时器在 `credentialsWaitMs`（默认 10s）内自动完成激活，卸载会取消等待。
+- **发布自动化**：见下方「发布与 GitHub Release」。
 
 ## 一、连接飞书
 
@@ -190,10 +193,10 @@ $env:FEISHU_APP_SECRET = "你的 App Secret"
 
 - 只支持单聊，不支持群聊。
 - 流式卡片采用 400ms 节流合并 patch，不是飞书原生逐 token 流式模式；快速增量会合并。
-- Agent 任意工具产出的图片/文件尚未自动识别并回传；目前自动回传的是超长最终回答（`.md` 文件），传输层已封装图片/文件上传能力。
+- Agent 产出文件自动回传只识别 `write` / `edit` / `apply_patch` 等写文件工具的参数，以及可交付扩展名（文档/图片/压缩包）；纯 shell 命令生成的文件、源代码改动和飞书未发起的桌面端回合不会自动回传（超长最终回答仍会转成 `.md` 文件发送）。
 - 主动汇总通知卡片只在任务运行达到 30 秒且最终完成/失败时发送；普通任务结果在流式卡片中更新。
 - 飞书长连接不补发 DSH 离线期间的消息；需要常驻运行 DSH Desktop。
-- 去重记录只在内存中保留 10 分钟；DSH 重启后飞书若再次投递近期事件，可能重新执行一次，但会话绑定仍从持久化恢复。
+- 去重记录持久化在 `deliveries` 表（10 分钟 TTL，跨重启有效）；一旦超过 TTL 后飞书再次投递，仍可能重新执行。
 
 ## 七、开发与验证
 
@@ -206,3 +209,9 @@ pnpm build
 
 - 单元/集成测试位于 `tests/`，覆盖白名单、去重、事件解析、指令与路径策略、会话队列、/stop 抢占、模型切换、DSH Agent 适配、结果提取、持久化适配、SDK 传输封装与插件生命周期。
 - 本地桌面端安装后可先在**插件**页确认 `dsh-feishu-link` 条目和配置表单。填入真实飞书应用凭据并重新加载后，再在飞书单聊按“首次获取 open_id”流程验证真实收发。
+
+### 发布与 GitHub Release
+
+- 版本发布记录在 [`CHANGELOG.md`](CHANGELOG.md)（每个版本一个 `## [x.y.z]` 小节）。
+- `pnpm release <version>`：要求工作区干净，校验 CHANGELOG、写入 `package.json` 版本、跑 typecheck/test/build、提交 `chore: release v<version>`、打 `v<version>` 标签并推送，然后 `npm publish --registry=https://registry.npmjs.org`。可加 `--skip-publish` / `--skip-tests` / `--dry-run`。
+- 推送 `v*` 标签后，`.github/workflows/release.yml` 会校验标签与 `package.json` 一致、跑测试构建，并用 `CHANGELOG.md` 的对应小节自动创建/更新 GitHub Release。

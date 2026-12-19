@@ -1,0 +1,92 @@
+# Changelog
+
+本文件记录 dsh-feishu-link 的公开变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
+版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。每个版本在 `CHANGELOG.md` 中对应一个 `## [x.y.z]` 小节，
+发布工作流会把它提取为 GitHub Release 的说明。
+
+## [0.3.0] - 2026-12-19
+
+### Added — Agent 产出文件自动回传
+- 当一轮 Feishu 发起的对话里 Agent 用 `write` / `edit` / `apply_patch` 等写文件工具产出了**文档、图片或压缩包**时，回合结束后自动把这些文件发回原聊天。
+- 仅自动发送可交付类型（`md` / `txt` / `pdf` / `doc(x)` / `xls(x)` / `ppt(x)` / `csv` / `html` / `svg` / 图片 / `zip`）；源代码、配置、点文件、`node_modules`、`.git`、`coverage` 等一律跳过。
+- 更安全的上限：每轮最多 5 个文件、单个不超过 10 MB、总计不超过 20 MB；图片优先用飞书图片消息发送，失败或通道不支持时退回文件消息。
+- 新配置项 `autoSendFiles`（默认 `true`），可在设置页关闭。
+
+### Changed — 启动不再被凭据等待阻塞
+- `apply()` 只做当前可用的异步解析并立即返回；若 `AppSecret` 仍缺失（credentials 服务尚未挂载），改由 unref 的后台定时器在 `credentialsWaitMs`（默认 10 秒）内等待并自动完成激活。取消/卸载会清理该定时器。
+- 凭据晚到后照常完成 logger 脱敏（晚到的 secret 也加入脱敏列表）、存储打开、连接建立。
+
+### Changed — 卡片动作分发重构
+- 将 `cardActionHandler` 的 `if / else if` 链拆为 `src/bridge/card-actions.ts` 内的 **action → handler 映射表**（`createCardActionHandler`），每个 handler 同步返回 toast、异步执行动作；`question:*` 前缀仍走前缀分发。
+- `index.ts` 只负责组装依赖，卡片动作逻辑可独立单测。
+
+### Added — GitHub Release / 发布自动化
+- 新增 `CHANGELOG.md` 与 `scripts/release-notes.mjs`、`scripts/check-release-tag.mjs`、`scripts/release.mjs`。
+- 新增 `.github/workflows/release.yml`：推送 `v*` 标签时校验标签与 `package.json` 版本一致、跑 typecheck/test/build，并从 CHANGELOG 自动创建 GitHub Release。
+- 新增 `pnpm release <version>`：本地执行版本写入 → 测试/构建 → 提交 → 打标签 `v<version>` → 推送，并发布 npm。
+- 之前所有版本补齐 CHANGELOG 小节。
+
+## [0.2.2] - 2026-12-19
+
+### Fixed
+- `/pair` 动态配对用户点击工具审批卡片时会被 `ApprovalHub` 的静态白名单拒绝：现在统一为 `canOperate = allowUsers || pairing.isPaired`，同时用于消息、卡片动作、诊断与审批按钮。
+- 配置校验补齐：`appId` 必须是空或 `cli_`+16 位十六进制；`streamThrottleMs` 100–5000；`approvalTimeoutSec` 10–3600；`feishuTaskMaxCompleted` 0–1000（Schema、RPC、设置页三处一致）。
+- `peerDependencies` 中 `@deepseek-ai/dsh-*` 从精确 `0.3.0-rc.2` 改为 `^0.3.0-rc.2`；`zod` 改为 `^4.6.6`，避免 DSH 小版本升级即报 peer 冲突。
+
+### Added
+- 卡片按钮回调同步返回飞书 `toast`（审批已提交/已过期、正在停止任务、切换项目/会话/模型等）。
+- 反向索引 `createIndexedBindingStore`：sessionId → chatId 查询不再线性遍历 bindings。
+- `user-questions/request` 监听器的 disposer 在 cleanup 中显式释放；`AccessControl` 实例复用。
+
+## [0.2.1] - 2026-12-19
+
+### Fixed
+- 飞书扫码应用注册轮询在等待用户确认时返回 HTTP 400 + `authorization_pending`；之前被当作错误，现在正确视为 pending（含 `slow_down` 退避）。
+
+## [0.2.0] - 2026-12-19
+
+### Added
+- **扫码绑定（默认）**：设置页「连接飞书」默认用飞书扫码创建/绑定应用（开放平台 PersonalAgent 应用注册 device flow），自动保存凭据并重载；保留「手动配置 AppID / AppSecret」模式。
+- 持久化滚动日志 `~/.dsh/dsh-feishu-link.log`（1 MB 轮转），设置页「健康与诊断」显示插件版本、日志路径与最近告警。
+- 入站去重持久化到 `deliveries` 表（重启后 10 分钟 TTL 内仍能屏蔽重复投递）。
+- `/model` 无参数显示模型选择卡片（来自 DSH 可路由模型目录）。
+- 每聊天最多排队 20 条普通消息；新增 `/stop all`。
+- `.github/workflows/ci.yml`、`vitest` 覆盖率脚本与 `@vitest/coverage-v8`。
+- README 中英文补充扫码绑定默认流程与 `/diag` 使用说明。
+
+### Changed
+- 设置页新增「健康与诊断」；`/help` 增加事件说明与上手示例。
+- 流式卡片已展示最终结果时不再额外发送「任务完成」通知卡。
+- 看门狗也会重启卡在 `starting` 超过 60 秒的连接。
+- Feishu Task 同步遇到 400/403/404/410/422 永久错误标记结束，不再每次启动重试。
+
+## [0.1.4] - 2026-12-19
+
+### Added
+- `/diag` 诊断指令：回复摘要并写入 `~/.dsh/dsh-feishu-link-diag.json`，供桌面端 DSH 排查。
+- 报告包含版本、连接历史、配置摘要、绑定、任务、网关计数与最近脱敏日志。
+
+## [0.1.3] - 2026-12-18
+
+### Added
+- 首次绑定引导：`/pair` 后立即发送可 Pin 的「DSH 控制台」卡片；首次成功绑定会话发送一次欢迎语（持久化去重）。
+- `/help` 与 README 补充支持的飞书事件与回调。
+- README 补充 Pin 所需权限（`im:message.pins:write_only`、`im:message.pins:read`）。
+
+### Changed
+- 中英文 locale、设置页标题、帮助文本与 bundle 行 id 统一为 `dsh-feishu-link`。
+
+## [0.1.2] - 2026-12-18
+
+### Fixed
+- DSH 启动/升级后连接自愈：凭据服务晚就绪时等待并重读 AppSecret；连接进入 `failed` 终态时看门狗按退避重启 WebSocket 客户端；忽略旧客户端迟到回调。
+
+## [0.1.1] - 2026-12-17
+
+### Fixed
+- 切换到正在运行（如桌面端发起）的会话时，流式同步进度与结果卡片。
+
+## [0.1.0] - 2026-12-16
+
+### Added
+- 首个发布：飞书单聊 ↔ DSH 会话桥接、流式卡片、图片/文件入站、工具审批、提问选项卡、技能、任务跟踪与飞书 Task 双向同步、智能体团队、自动化通知、可视化配置页、配对绑定（`/pair`）。

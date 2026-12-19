@@ -66,6 +66,7 @@ export function createBridge(options: CreateBridgeOptions): Bridge {
     ...(options.questions === undefined ? {} : { questions: options.questions }),
     ...(options.welcomeStore === undefined ? {} : { welcomeStore: options.welcomeStore }),
     ...(options.diagnostics === undefined ? {} : { diagnostics: options.diagnostics }),
+    autoSendFiles: options.config.autoSendFiles,
   })
   const gateway = new MessageGateway({
     allowUsers: options.config.allowUsers,

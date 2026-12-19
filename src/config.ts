@@ -13,6 +13,8 @@ export interface Config {
   approvalMode: 'feishu-first' | 'race'
   approvalTimeoutSec: number
   pinConsole: boolean
+  /** Auto-send shareable files (docs/images/archives) the Agent produced in a turn. */
+  autoSendFiles: boolean
   syncMutationTasks: boolean
   mutationToolNames: string[]
   feishuTaskListGuid: string
@@ -36,6 +38,7 @@ export const Config = Schema.object({
   ]).default('feishu-first').description('Where to handle tool approvals when the session is also open in Desktop: feishu-first asks Feishu first, race accepts whichever side answers first.'),
   approvalTimeoutSec: Schema.number().min(10).max(3_600).default(120).description('Seconds to wait for an approval before it times out (10-3600).'),
   pinConsole: Schema.boolean().default(true).description('Pin a persistent DSH console card to the top of the chat.'),
+  autoSendFiles: Schema.boolean().default(true).description('Auto-send shareable files (documents, images, archives) the Agent produced during a turn.'),
   syncMutationTasks: Schema.boolean().default(false).description('Sync mutation-type tasks to Feishu Task v2.'),
   mutationToolNames: Schema.array(Schema.string())
     .default(['bash', 'pwsh', 'write', 'edit', 'apply_patch'])

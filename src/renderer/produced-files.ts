@@ -45,6 +45,12 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null ? value as Record<string, unknown> : undefined
 }
 
+/** Windows drive / UNC paths count as absolute on every platform (CI runs on Linux). */
+function isAbsoluteLocalPath(value: string): boolean {
+  if (isAbsolute(value)) return true
+  return /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\]+\\[^\\]+/.test(value)
+}
+
 /** True when a path looks like a shareable deliverable rather than source code/config. */
 export function isShareableArtifact(filePath: string): boolean {
   const segments = filePath.replace(/\\/g, '/').split('/').filter(Boolean)
@@ -143,7 +149,7 @@ export function extractReferencedArtifactPaths(text: string): string[] {
     }
     // Bare links to relative files are too ambiguous (often source/docs references);
     // images and absolute local file links are explicit enough to send.
-    if (!isImage && !isAbsolute(target)) continue
+    if (!isImage && !isAbsoluteLocalPath(target)) continue
     add(target)
   }
   return result

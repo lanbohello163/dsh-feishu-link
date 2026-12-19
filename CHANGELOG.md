@@ -4,6 +4,11 @@
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。每个版本在 `CHANGELOG.md` 中对应一个 `## [x.y.z]` 小节，
 发布工作流会把它提取为 GitHub Release 的说明。
 
+## [0.3.2] - 2026-12-19
+
+### Fixed
+- `extractReferencedArtifactPaths` 现在在 Linux/macOS 上也能识别 Windows 盘符与 UNC 绝对路径（`isAbsoluteLocalPath`），修复 0.3.1 的发布工作流在 Linux runner 上测试失败的问题（0.3.1 因此未生成 GitHub Release，由 0.3.2 取代）。
+
 ## [0.3.1] - 2026-12-19
 
 ### Fixed

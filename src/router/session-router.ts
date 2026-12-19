@@ -39,6 +39,12 @@ import type { PairingService } from '../gateway/pairing.js'
 import type { FeishuTaskSync } from '../tasks/feishu-task-sync.js'
 import { extractFeishuTaskGuid } from '../tasks/feishu-task-link.js'
 import type { PendingQuestionPort } from '../questions/question-broker.js'
+import {
+  formatDiagnosticReport,
+  type DiagnosticReport,
+  type DiagnosticsPort,
+  type DiagnosticTaskSummary,
+} from '../diagnostics.js'
 
 const silentLogger: LoggerLike = { info() {}, warn() {}, error() {} }
 
@@ -139,6 +145,8 @@ export interface SessionRouterOptions {
   questions?: PendingQuestionPort
   /** One-time onboarding marker per chat (e.g. backed by the deliveries store). */
   welcomeStore?: WelcomeStore
+  /** Environment facts and report writer for the `/diag` command. */
+  diagnostics?: DiagnosticsPort
 }
 
 export interface WelcomeStore {
@@ -190,6 +198,7 @@ const HELP_TEXT = [
   '/stop — 停止当前正在运行的任务',
   '/steer <内容> — 向运行中的任务追加引导',
   '/status — 查看连接、当前会话、目录、模型与运行状态',
+  '/diag — 生成诊断报告（回复摘要并写入 ~/.dsh/dsh-feishu-link-diag.json）',
   '/sessions [all] — 列出当前项目或全局最近会话（卡片可直接切换）',
   '/tasks — 列出最近任务',
   '/task <taskId> — 查看任务详情',
@@ -252,6 +261,7 @@ export class SessionRouter {
   private readonly feishuTasks: FeishuTaskSync | undefined
   private readonly questions: PendingQuestionPort | undefined
   private readonly welcomeStore: WelcomeStore | undefined
+  private readonly diagnostics: DiagnosticsPort | undefined
   private readonly welcomedChats = new Set<string>()
   private readonly waitingApprovalChats = new Set<string>()
   private readonly states = new Map<string, ChatState>()
@@ -278,6 +288,7 @@ export class SessionRouter {
     this.feishuTasks = options.feishuTasks
     this.questions = options.questions
     this.welcomeStore = options.welcomeStore
+    this.diagnostics = options.diagnostics
   }
 
   private requestConsoleUpdate(chatId: string): void {
@@ -1100,6 +1111,8 @@ export class SessionRouter {
         return await this.handleSteer(message, command.text)
       case 'status':
         return await this.handleStatus(message)
+      case 'diag':
+        return await this.handleDiag(message)
       case 'sessions':
         return await this.handleSessions(message, command.all === true)
       case 'projects':
@@ -1276,6 +1289,93 @@ export class SessionRouter {
       `排队消息：${queued}`,
     ]
     await this.reply(message.messageId, lines.join('\n'))
+  }
+
+  private async handleDiag(message: IncomingMessage): Promise<void> {
+    try {
+      const now = this.now()
+      const environment = this.diagnostics?.environment() ?? {}
+      const binding = this.store.get(message.chatId)
+      const state = this.states.get(message.chatId)
+      let session: DiagnosticReport['session']
+      if (binding?.sessionId !== undefined) {
+        const sessionId = binding.sessionId
+        const live = this.runtime.getLiveAgent(sessionId)
+        let summary: SessionSummary | undefined
+        try {
+          summary = (await this.runtime.listSessions()).find(item => item.sessionId === sessionId)
+        } catch { /* optional */ }
+        const model = live?.model.current()
+        session = {
+          sessionId,
+          live: live !== undefined,
+          ...(live === undefined ? {} : { status: live.status }),
+          ...(model === undefined ? {} : { model: `${model.provider}/${model.model}` }),
+          ...(summary?.title === undefined ? {} : { title: summary.title }),
+          ...(summary === undefined ? { found: false } : { found: true, running: summary.running }),
+        }
+      }
+      let recentTasks: DiagnosticTaskSummary[] = []
+      try {
+        recentTasks = (this.taskManager?.listRecent(8, message.chatId) ?? []).map(task => ({
+          taskId: task.taskId,
+          status: task.status,
+          createdAt: task.createdAt,
+          ...(task.startedAt === undefined ? {} : { startedAt: task.startedAt }),
+          ...(task.finishedAt === undefined ? {} : { finishedAt: task.finishedAt }),
+          ...(task.startedAt === undefined ? {} : { durationMs: (task.finishedAt ?? now) - task.startedAt }),
+          ...(task.prompt === undefined ? {} : { prompt: task.prompt.slice(0, 300) }),
+          ...(task.summary === undefined ? {} : { summary: task.summary.slice(0, 500) }),
+          ...(task.error === undefined ? {} : { error: task.error.slice(0, 500) }),
+        }))
+      } catch { /* diagnostics must not throw */ }
+      const active = state?.active
+      const report: DiagnosticReport = {
+        schema: 1,
+        generatedAt: now,
+        ...(environment.pluginVersion === undefined ? {} : { pluginVersion: environment.pluginVersion }),
+        ...(environment.dshVersion === undefined ? {} : { dshVersion: environment.dshVersion }),
+        nodeVersion: process.version,
+        platform: `${process.platform}/${process.arch}`,
+        chatId: message.chatId,
+        senderOpenId: message.senderOpenId,
+        senderAllowed: environment.isAllowed?.(message.senderOpenId) === true,
+        paired: this.pairing?.isPaired(message.senderOpenId) === true,
+        ...(this.welcomeStore === undefined ? {} : {
+          welcomeSent: this.welcomeStore.has(message.chatId) || this.welcomedChats.has(message.chatId),
+        }),
+        connectionState: this.messaging.connectionState(),
+        ...(environment.connectionHistory === undefined ? {} : { connectionHistory: [...environment.connectionHistory] }),
+        ...(environment.streaming === undefined ? {} : { streaming: environment.streaming }),
+        ...(environment.streamThrottleMs === undefined ? {} : { streamThrottleMs: environment.streamThrottleMs }),
+        ...(environment.approvalMode === undefined ? {} : { approvalMode: environment.approvalMode }),
+        ...(environment.pinConsole === undefined ? {} : { pinConsole: environment.pinConsole }),
+        ...(environment.allowUsersConfigured === undefined ? {} : { allowUsersConfigured: environment.allowUsersConfigured }),
+        ...(environment.allowUsersCount === undefined ? {} : { allowUsersCount: environment.allowUsersCount }),
+        ...(binding === undefined ? {} : { binding: { ...binding } }),
+        ...(session === undefined ? {} : { session }),
+        queue: {
+          pending: state?.pending ?? 0,
+          ...(active?.messageId === undefined ? {} : { activeMessageId: active.messageId }),
+          ...(active?.taskId === undefined ? {} : { activeTaskId: active.taskId }),
+          ...(active?.sessionId === undefined ? {} : { activeSessionId: active.sessionId }),
+          waitingApproval: this.waitingApprovalChats.has(message.chatId),
+        },
+        recentTasks,
+        ...(environment.gatewayStats === undefined ? {} : { gatewayStats: { ...environment.gatewayStats } }),
+        recentLogs: [...(environment.recentLogs ?? [])],
+      }
+      let reportPath: string | undefined
+      try {
+        reportPath = await this.diagnostics?.writeReport?.(report)
+      } catch (error) {
+        this.logger.warn(`feishu-bridge: diagnostic report write failed: ${errorMessage(error)}`)
+      }
+      if (reportPath !== undefined) report.reportPath = reportPath
+      await this.reply(message.messageId, formatDiagnosticReport(report))
+    } catch (error) {
+      await this.reply(message.messageId, `❌ 诊断收集失败：${errorMessage(error)}`)
+    }
   }
 
   private async visibleWorkspaces(): Promise<{ all: WorkspaceSummary[]; visible: WorkspaceSummary[] }> {

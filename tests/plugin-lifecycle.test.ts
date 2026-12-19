@@ -9,6 +9,10 @@ import {
 } from '../src/index.js'
 import type { LarkFeishuTransportOptions } from '../src/connection/feishu-transport.js'
 import type { ConnectionState } from '../src/types.js'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { rawMessageEvent } from './helpers.js'
 
 async function waitFor(predicate: () => boolean, timeoutMs = 1_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
@@ -72,6 +76,7 @@ function createFakeTransportFactory(result?: { startError?: Error; closeError?: 
     order: [] as string[],
     sentTexts: [] as Array<{ chatId: string; text: string }>,
     sentCards: [] as Array<{ chatId: string; card: Record<string, unknown> }>,
+    replyTexts: [] as Array<{ messageId: string; text: string }>,
   }
   const state: { value: ConnectionState } = { value: 'stopped' }
   const createTransport: NonNullable<ApplyDependencies['createTransport']> = (options) => {
@@ -97,7 +102,7 @@ function createFakeTransportFactory(result?: { startError?: Error; closeError?: 
         state.value = 'connected'
       },
       connectionState: () => state.value,
-      async replyText() {},
+      async replyText(messageId: string, text: string) { calls.replyTexts.push({ messageId, text }) },
       async reactOnIt() {},
       async replyCard() { return 'om_card_1' },
       async patchCard() {},
@@ -360,5 +365,43 @@ describe('plugin entry and lifecycle', () => {
     expect(factory.calls.sentCards.at(-1)?.card.schema).toBe('2.0')
     expect(JSON.stringify(factory.calls.sentCards.at(-1)?.card)).toContain('bridge')
     await env.disposers[0]!()
+  })
+
+  it('/diag writes the local JSON report and replies with its path', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-feishu-diag-'))
+    const previousHome = process.env.DSH_HOME
+    process.env.DSH_HOME = home
+    const env = createContext()
+    const factory = createFakeTransportFactory()
+    const config = Config({
+      appId: 'cli_test', appSecret: 'secret', allowUsers: ['ou_owner'], defaultCwd: 'D:/work',
+    })
+    try {
+      await apply(env.ctx as never, config, { createTransport: factory.createTransport, env: {} })
+      const onEvent = factory.calls.options[0]!.onEvent
+      onEvent(rawMessageEvent({ messageId: 'om_diag', openId: 'ou_owner', text: '/diag' }))
+      await waitFor(() => factory.calls.replyTexts.length > 0)
+
+      const target = join(home, 'dsh-feishu-link-diag.json')
+      const reply = factory.calls.replyTexts.at(-1)!.text
+      expect(reply).toContain('dsh-feishu-link 诊断')
+      expect(reply).toContain(target)
+
+      const report = JSON.parse(await readFile(target, 'utf8')) as Record<string, any>
+      expect(report.chatId).toBe('oc_chat_1')
+      expect(report.connectionState).toBe('connected')
+      expect(report.reportPath).toBe(target)
+      expect(report.streaming).toBe(true)
+      expect(report.allowUsersConfigured).toBe(true)
+      expect(report.gatewayStats.accepted).toBeGreaterThanOrEqual(1)
+      expect(typeof report.pluginVersion).toBe('string')
+      expect(report.recentLogs.length).toBeGreaterThan(0)
+      expect(JSON.stringify(report)).not.toContain('secret')
+    } finally {
+      await env.disposers[0]?.()
+      if (previousHome === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = previousHome
+      await rm(home, { recursive: true, force: true })
+    }
   })
 })

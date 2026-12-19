@@ -14,6 +14,12 @@ export interface GatewayResult {
     status: 'accepted' | 'denied' | 'duplicate' | 'ignored';
     openId?: string;
 }
+export interface GatewayStatistics {
+    accepted: number;
+    denied: number;
+    duplicate: number;
+    ignored: number;
+}
 /**
  * Security and fast-ACK boundary for raw Feishu message events.
  * The event callback does only in-memory checks and schedules work in a
@@ -26,8 +32,11 @@ export declare class MessageGateway {
     private readonly onMessage;
     private readonly isPairedUser;
     private readonly isPairingActive;
+    private readonly counters;
     constructor(options: MessageGatewayOptions);
     handleEvent(rawEvent: unknown): GatewayResult;
+    /** Cumulative in-process counters (since plugin activation); used by `/diag`. */
+    statistics(): GatewayStatistics;
     private optionsIsPairedUser;
     private optionsIsPairingActive;
 }

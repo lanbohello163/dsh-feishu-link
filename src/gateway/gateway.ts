@@ -25,6 +25,13 @@ export interface GatewayResult {
   openId?: string
 }
 
+export interface GatewayStatistics {
+  accepted: number
+  denied: number
+  duplicate: number
+  ignored: number
+}
+
 /**
  * Security and fast-ACK boundary for raw Feishu message events.
  * The event callback does only in-memory checks and schedules work in a
@@ -37,6 +44,7 @@ export class MessageGateway {
   private readonly onMessage: MessageGatewayOptions['onMessage']
   private readonly isPairedUser: MessageGatewayOptions['isPairedUser']
   private readonly isPairingActive: MessageGatewayOptions['isPairingActive']
+  private readonly counters: GatewayStatistics = { accepted: 0, denied: 0, duplicate: 0, ignored: 0 }
 
   constructor(options: MessageGatewayOptions) {
     this.access = new AccessControl(options.allowUsers)
@@ -49,7 +57,10 @@ export class MessageGateway {
 
   handleEvent(rawEvent: unknown): GatewayResult {
     const message = parseImMessageEvent(rawEvent)
-    if (message === null) return { status: 'ignored' }
+    if (message === null) {
+      this.counters.ignored++
+      return { status: 'ignored' }
+    }
 
     const allowed = this.access.isAllowed(message.senderOpenId)
       || this.optionsIsPairedUser(message.senderOpenId)
@@ -57,6 +68,7 @@ export class MessageGateway {
       && this.optionsIsPairingActive()
       && /^\/pair(?:\s+[\s\S]*)?$/i.test(message.text.trim())
     if (!allowed && !pairingAttempt) {
+      this.counters.denied++
       this.logger.warn(
         `feishu-bridge: denied sender open_id=${message.senderOpenId}; add it to allowUsers to permit access`,
       )
@@ -64,6 +76,7 @@ export class MessageGateway {
     }
 
     if (!this.dedupe.accept([message.eventId, message.messageId])) {
+      this.counters.duplicate++
       return { status: 'duplicate', openId: message.senderOpenId }
     }
 
@@ -73,7 +86,13 @@ export class MessageGateway {
         this.logger.error(`feishu-bridge: message dispatch failed: ${error instanceof Error ? error.message : String(error)}`)
       })
 
+    this.counters.accepted++
     return { status: 'accepted', openId: message.senderOpenId }
+  }
+
+  /** Cumulative in-process counters (since plugin activation); used by `/diag`. */
+  statistics(): GatewayStatistics {
+    return { ...this.counters }
   }
 
   private optionsIsPairedUser(openId: string): boolean {

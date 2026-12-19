@@ -16,7 +16,7 @@ A DeepSeek Harness (DSH) Host plugin that bridges **Feishu China one-to-one chat
 - Persistent `chatId → { workspaceId, sessionId?, cwd }` bindings in the `feishu_bridge` Storage Domain, so a restart resumes the same DSH conversation. An empty `sessionId` means "project selected, session will be created lazily".
 - A per-chat FIFO queue for ordinary prompts; `/stop` and `/steer` are handled immediately instead of waiting behind a long task.
 - At most one chat in the bridge drives a given DSH Session at a time, and replies are attributed to the submitted `UserMessage.id` rather than whichever turn happened to finish last.
-- Feishu commands: `/projects` (`/ws`), `/sessions [all]`, `/new`, `/stop`, `/steer`, `/status`, `/use`, `/model`, `/cwd`, `/tasks`, `/task`, `/help`. `/help` is returned as a card.
+- Feishu commands: `/projects` (`/ws`), `/sessions [all]`, `/new`, `/stop`, `/steer`, `/status`, `/diag`, `/use`, `/model`, `/cwd`, `/tasks`, `/task`, `/help`. `/help` is returned as a card.
 - Workspace containment for `/new <dir>` and `/cwd <dir>`, including `..` and symlink escape checks.
 - JSON 2.0 running cards updated with 400ms coalescing: status + elapsed time, collapsed reasoning, tool call trace, Markdown answer, and **Stop task** / **New session** buttons.
 - Switching from Feishu (`/use`, `/sessions`, `/projects`) to a session that is already running in DSH (for example a Desktop-started turn) sends a feedback card that streams existing and new answer/reasoning, tool calls and the DSH todo list, then finishes with the final answer. The watch is passive — no prompt is submitted. Switching away stops the sync without cancelling the DSH turn; `/stop`, `/steer` and the card's **Stop task** button also act on the watched Desktop-run turn.
@@ -74,6 +74,7 @@ Send these as Feishu p2p text messages:
 | `/stop` | Cancel the bridge's active DSH turn, or remove its still-queued prompt; other DSH-queued inbox input is preserved. |
 | `/steer <text>` | Add guidance to the active task at its next step boundary. |
 | `/status` | Show connection, session, cwd, model, run state, and queue depth. |
+| `/diag` | Produce a diagnostic summary and write `~/.dsh/dsh-feishu-link-diag.json` for desktop DSH troubleshooting. |
 | `/projects` (`/ws`) | Project picker card: switch project, or read-only view its sessions. |
 | `/sessions [all]` | Session picker card: latest 10 in the current project, or latest 10 globally. |
 | `/tasks` | List the ten most recent tracked tasks with status and duration. |
@@ -84,6 +85,12 @@ Send these as Feishu p2p text messages:
 | `/help` | Show the command list. |
 
 Ordinary messages sent while a task is running are queued and run serially for that chat. `/stop` and `/steer` bypass that queue.
+
+### Troubleshooting: `/diag`
+
+Sending `/diag` replies with a short diagnostic summary (plugin and DSH versions, connection state, streaming/pin settings, sender authorization and pairing, bound session, queue, recent tasks, recent warnings) and writes a complete JSON report to `~/.dsh/dsh-feishu-link-diag.json` (`%USERPROFILE%\.dsh\dsh-feishu-link-diag.json` on Windows). **Even if Feishu never shows a reply, the file is still written as long as the command reached the plugin.**
+
+Then open a new session in DSH Desktop and say: `Read <that path> and help me diagnose the dsh-feishu-link issue.` The report contains versions, config summary, binding, task records, gateway counters (accepted/denied/duplicate/ignored) and up to 80 recent redacted log lines. It stays local; it never includes the App Secret or access tokens.
 
 ## Security and data
 

@@ -81,4 +81,19 @@ describe('MessageGateway', () => {
     await new Promise(resolve => setImmediate(resolve))
     expect(errors.join('\n')).toContain('boom')
   })
+
+  it('keeps cumulative accepted/denied/duplicate/ignored counters for diagnostics', async () => {
+    const gateway = new MessageGateway({
+      allowUsers: ['ou_owner'],
+      onMessage: () => {},
+    })
+
+    expect(gateway.handleEvent(rawMessageEvent()).status).toBe('accepted')
+    expect(gateway.handleEvent(rawMessageEvent()).status).toBe('duplicate')
+    expect(gateway.handleEvent(rawMessageEvent({ messageId: 'om_other', eventId: 'evt_other', openId: 'ou_intruder' })).status).toBe('denied')
+    expect(gateway.statistics()).toEqual({ accepted: 1, denied: 1, duplicate: 1, ignored: 0 })
+    expect(gateway.handleEvent({ not: 'a message' }).status).toBe('ignored')
+    expect(gateway.statistics()).toEqual({ accepted: 1, denied: 1, duplicate: 1, ignored: 1 })
+    await new Promise(resolve => setImmediate(resolve))
+  })
 })

@@ -19,7 +19,7 @@
 - 通过 DSH Storage Domain 持久化 `chatId → { workspaceId, sessionId?, cwd }`。`sessionId` 可空用于“已选项目但尚未建会话”。重启 DSH 后优先用 `ctx.sessionController.resolveAgent` 恢复，也可在没有该服务时回退到 `ctx.agents.resume`。
 - 同一聊天内普通消息串行排队；`/stop` 和 `/steer` 不排队，任务运行期间立即生效。
 - 飞书桥内同一 DSH Session 同一时刻只允许一个聊天驱动，跨聊天并发会收到忙碌提示；如果桥接消息仍在排队（例如排在桌面端回合之后），`/stop` 只撤回飞书自己的待处理消息，不打断桌面端回合。桥接自己的回合成为活动回合后，`/stop` 才取消该回合，并使用 `keepInbox` 保留 DSH 其它已排队输入。
-- 支持 `/projects`（`/ws`）、`/new`、`/stop`、`/steer`、`/status`、`/sessions [all]`、`/use`、`/model`、`/cwd`、`/tasks`、`/task`、`/help`。
+- 支持 `/projects`（`/ws`）、`/new`、`/stop`、`/steer`、`/status`、`/diag`、`/sessions [all]`、`/use`、`/model`、`/cwd`、`/tasks`、`/task`、`/help`。
 - `/new <目录>`、`/cwd <目录>`、`/projects`、`/sessions`、`/use <sessionId>` 与切换按钮使用真实路径校验，阻止 `..` 与符号链接逃逸：`allowedWorkspaces` 为空时允许 `defaultCwd` 及所有已注册项目目录；非空时只允许 `defaultCwd` 与 `allowedWorkspaces` 覆盖范围，列表也只展示允许项目。
 - 任务开始后发送 JSON 2.0 运行中卡片，以默认 400ms 节流合并思考、工具调用和正文增量；卡片含“停止任务”和“新会话”按钮。
 - 在飞书里 `/use`、`/sessions` 或 `/projects` 切换到一个正在 DSH 中运行的会话（例如桌面端主会话已发起回合）时，会自动发一张同步卡片，实时显示已有的回答/思考、工具调用、DSH 任务清单与后续增量，回合结束后卡片给出最终回答；只是观察，不会提交新消息。切换到别的会话时停止同步但不中断 DSH 任务；`/stop`、`/steer` 和卡片「停止任务」对正在观察的桌面端任务同样生效。
@@ -110,6 +110,7 @@ $env:FEISHU_APP_SECRET = "你的 App Secret"
 | `/stop` | 中断桥接当前活动回合；若桥接消息仍在排队，则只撤回该消息；保留 DSH 其它排队输入 |
 | `/steer <内容>` | 任务运行中追加引导，下一边界生效 |
 | `/status` | 查看连接状态、当前 Session、工作目录、模型、运行状态与队列深度 |
+| `/diag` | 生成诊断摘要并写入 `~/.dsh/dsh-feishu-link-diag.json`，供桌面端 DSH 排查 |
 | `/projects`（`/ws`） | 项目列表卡片：切换当前项目，或只读查看该项目会话 |
 | `/sessions [all]` | 会话选择卡片：当前项目最近 10 条或全局最近 10 条，点「切换」直接绑定 |
 | `/tasks` | 列出最近 10 个已跟踪任务及状态、耗时和摘要 |
@@ -120,6 +121,12 @@ $env:FEISHU_APP_SECRET = "你的 App Secret"
 | `/help` | 显示指令帮助 |
 
 任务运行中发送的普通消息会排队，前一轮完全结束后再执行。`/stop` 与 `/steer` 会绕过该队列立即处理。当前 `/stop` 只能停止正在执行的轮次，不会撤销已经排队的普通消息。
+
+### 排查：`/diag`
+
+发送 `/diag` 后，机器人会回复一段诊断摘要：插件与 DSH 版本、连接状态、流式卡片/Pin 设置、发送者授权与配对、绑定会话、队列、最近任务的耗时与状态、最近告警；同时把完整 JSON 报告写到 `~/.dsh/dsh-feishu-link-diag.json`（Windows 为 `%USERPROFILE%\.dsh\dsh-feishu-link-diag.json`）。**即使飞书没有收到回复，只要命令已到达并执行，这个文件也会写入。**
+
+接着在桌面端 DSH 新开一个会话，对它说：`读取 <上面的路径>，帮我分析 dsh-feishu-link 的问题`。DSH 会读到报告里的版本、配置摘要、绑定、任务记录、网关计数（accepted/denied/duplicate/ignored）和脱敏后的最近日志。报告只保存在本机；不包含 App Secret 或 access token，最近日志仅保留 80 行并已脱敏。
 
 ## 五、安全与数据
 

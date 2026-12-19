@@ -183,7 +183,7 @@ describe('card builder', () => {
   it('builds a help card listing the M1/M2/M3 commands', () => {
     const card = buildHelpCard()
     const serialized = JSON.stringify(card)
-    for (const command of ['/projects', '/ws', '/sessions', '/use', '/new', '/stop', '/steer', '/status', '/model', '/cwd', '/tasks', '/task', '/help']) {
+    for (const command of ['/projects', '/ws', '/sessions', '/use', '/new', '/stop', '/steer', '/status', '/diag', '/model', '/cwd', '/tasks', '/task', '/help']) {
       expect(serialized).toContain(command)
     }
     expect(serialized).toContain('im.message.receive_v1')

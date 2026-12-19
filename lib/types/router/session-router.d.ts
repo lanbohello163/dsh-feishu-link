@@ -7,6 +7,7 @@ import type { ConsoleSnapshot } from '../console/console-manager.js';
 import type { PairingService } from '../gateway/pairing.js';
 import type { FeishuTaskSync } from '../tasks/feishu-task-sync.js';
 import type { PendingQuestionPort } from '../questions/question-broker.js';
+import { type DiagnosticsPort } from '../diagnostics.js';
 export interface RoutedModelSelection {
     provider: string;
     model: string;
@@ -96,6 +97,8 @@ export interface SessionRouterOptions {
     questions?: PendingQuestionPort;
     /** One-time onboarding marker per chat (e.g. backed by the deliveries store). */
     welcomeStore?: WelcomeStore;
+    /** Environment facts and report writer for the `/diag` command. */
+    diagnostics?: DiagnosticsPort;
 }
 export interface WelcomeStore {
     has(chatId: string): boolean;
@@ -123,6 +126,7 @@ export declare class SessionRouter {
     private readonly feishuTasks;
     private readonly questions;
     private readonly welcomeStore;
+    private readonly diagnostics;
     private readonly welcomedChats;
     private readonly waitingApprovalChats;
     private readonly states;
@@ -189,6 +193,7 @@ export declare class SessionRouter {
     private handleUse;
     private handleModel;
     private handleStatus;
+    private handleDiag;
     private visibleWorkspaces;
     private sessionInWorkspace;
     /**

@@ -8,6 +8,7 @@ import type { TaskManager } from '../tasks/task-manager.js';
 import type { PairingService } from '../gateway/pairing.js';
 import type { FeishuTaskSync } from '../tasks/feishu-task-sync.js';
 import type { PendingQuestionPort } from '../questions/question-broker.js';
+import type { DiagnosticsPort } from '../diagnostics.js';
 export interface CreateBridgeOptions {
     config: Config;
     runtime: AgentRuntime;
@@ -25,6 +26,7 @@ export interface CreateBridgeOptions {
     feishuTasks?: FeishuTaskSync;
     questions?: PendingQuestionPort;
     welcomeStore?: WelcomeStore;
+    diagnostics?: DiagnosticsPort;
 }
 export interface Bridge {
     gateway: MessageGateway;

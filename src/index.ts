@@ -1,4 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-storage-domain'
 import { ApprovalHub } from './approval/approval-hub.js'
@@ -31,6 +33,14 @@ import { AutomationObserver } from './automation/automation-observer.js'
 import { registerConfigRpc, type ConfigRpcPatch, type ConfigRpcSnapshot } from './config-rpc.js'
 import { UserQuestionBroker, type UserQuestionRequestLike } from './questions/question-broker.js'
 import type { ConnectionState, IncomingAttachment, LoggerLike } from './types.js'
+import {
+  captureLogger,
+  diagnosticReportPath,
+  readDshVersion,
+  readPluginVersion,
+  RecentLogBuffer,
+  type DiagnosticsPort,
+} from './diagnostics.js'
 
 export { Config } from './config.js'
 export { createBridge } from './bridge/bridge.js'
@@ -196,7 +206,9 @@ export async function apply(
   }
   const appSecret = storedSecret ?? resolveAppSecret(config, env)
   const hostLogger = ctx.logger as unknown as LoggerLike
-  const logger = createSafeLogger(hostLogger, [config.appSecret, appSecret])
+  const safeLogger = createSafeLogger(hostLogger, [config.appSecret, appSecret])
+  const recentLogs = new RecentLogBuffer(80, deps.now)
+  const logger = captureLogger(safeLogger, recentLogs)
 
   let transport: FeishuTransportAdapter | undefined
   let router: ReturnType<typeof createBridge>['router'] | undefined
@@ -209,6 +221,7 @@ export async function apply(
   let unprovide: (() => void) | undefined
   let closed = false
   let connectionWatchdog: ReturnType<typeof setInterval> | undefined
+  const connectionHistory: Array<{ at: number; state: string }> = []
 
   const snapshotConfig = async (): Promise<ConfigRpcSnapshot> => {
     const secretInfo = await describeSecret(ctx, config, env)
@@ -368,7 +381,9 @@ export async function apply(
       logger,
       onEvent: rawEvent => gateway?.handleEvent(rawEvent),
       onCardAction: rawEvent => cardActionHandler?.(rawEvent),
-      onConnectionStateChange: () => {
+      onConnectionStateChange: (state) => {
+        connectionHistory.push({ at: Date.now(), state })
+        if (connectionHistory.length > 20) connectionHistory.splice(0, connectionHistory.length - 20)
         for (const [chatId, binding] of store.entries?.() ?? []) {
           if (binding.consoleMessageId !== undefined) consoleManager?.requestUpdate(chatId)
         }
@@ -454,6 +469,29 @@ export async function apply(
     })
     questionBroker = new UserQuestionBroker({ messaging: activeTransport, logger })
     const welcomeDeliveries = new DomainDeliveryStore(domain)
+    const diagnosticsPort: DiagnosticsPort = {
+      environment: () => ({
+        pluginVersion: readPluginVersion(),
+        dshVersion: readDshVersion(),
+        streaming: config.streaming,
+        streamThrottleMs: config.streamThrottleMs,
+        approvalMode: config.approvalMode,
+        pinConsole: config.pinConsole,
+        allowUsersConfigured: config.allowUsers.length > 0,
+        allowUsersCount: config.allowUsers.length,
+        isAllowed: openId => new AccessControl(config.allowUsers).isAllowed(openId)
+          || pairing?.isPaired(openId) === true,
+        connectionHistory,
+        ...(gateway === undefined ? {} : { gatewayStats: gateway.statistics() }),
+        recentLogs: recentLogs.list(),
+      }),
+      writeReport: async (report) => {
+        const target = diagnosticReportPath()
+        await mkdir(dirname(target), { recursive: true })
+        await writeFile(target, `${JSON.stringify({ ...report, reportPath: target }, null, 2)}\n`, 'utf8')
+        return target
+      },
+    }
     const bridge = createBridge({
       config: { ...config, appId },
       runtime: activeRuntime,
@@ -469,6 +507,7 @@ export async function apply(
         has: chatId => welcomeDeliveries.has(`welcome:${chatId}`),
         mark: async chatId => { await welcomeDeliveries.mark(`welcome:${chatId}`) },
       },
+      diagnostics: diagnosticsPort,
       ...(deps.now === undefined ? {} : { now: deps.now }),
     })
     gateway = bridge.gateway

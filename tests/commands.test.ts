@@ -7,6 +7,7 @@ describe('parseCommand', () => {
     ['/new   D:\\work space\\demo  ', { kind: 'command', command: { name: 'new', cwd: 'D:\\work space\\demo' } }],
     ['/stop', { kind: 'command', command: { name: 'stop' } }],
     ['/status', { kind: 'command', command: { name: 'status' } }],
+    ['/diag', { kind: 'command', command: { name: 'diag' } }],
     ['/sessions', { kind: 'command', command: { name: 'sessions' } }],
     ['/sessions all', { kind: 'command', command: { name: 'sessions', all: true } }],
     ['/projects', { kind: 'command', command: { name: 'projects' } }],
@@ -66,7 +67,7 @@ describe('parseCommand', () => {
     expect(parseCommand('/team maybe').kind).toBe('error')
   })
 
-  it.each(['/stop extra', '/status extra', '/sessions extra', '/help extra', '/tasks extra', '/projects extra', '/ws extra'])(
+  it.each(['/stop extra', '/status extra', '/diag extra', '/sessions extra', '/help extra', '/tasks extra', '/projects extra', '/ws extra'])(
     'rejects arguments on %s',
     (input) => {
       expect(parseCommand(input).kind).toBe('error')

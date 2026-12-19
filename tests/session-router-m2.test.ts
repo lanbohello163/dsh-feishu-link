@@ -6,6 +6,7 @@ import { SessionRouter, type AgentRuntime, type PromptObserver, type PromptProgr
 import { WorkspacePolicy } from '../src/router/workspace-policy.js'
 import { TaskManager } from '../src/tasks/task-manager.js'
 import { FeishuTaskSync } from '../src/tasks/feishu-task-sync.js'
+import type { DiagnosticReport, DiagnosticsPort } from '../src/diagnostics.js'
 import type {
   BindingRecord,
   AgentSkillSummary,
@@ -163,6 +164,7 @@ function setup(store = new Map<string, BindingRecord>(), extras: {
   notifyThresholdMs?: number
   allowedWorkspaces?: string[]
   welcomeStore?: { has(chatId: string): boolean; mark(chatId: string): Promise<void> | void }
+  diagnostics?: DiagnosticsPort
 } = {}) {
   const runtime = new FakeRuntime()
   const messaging = new RichMessaging()
@@ -180,6 +182,7 @@ function setup(store = new Map<string, BindingRecord>(), extras: {
     ...(extras.feishuTasks === undefined ? {} : { feishuTasks: extras.feishuTasks }),
     ...(extras.notifyThresholdMs === undefined ? {} : { notifyThresholdMs: extras.notifyThresholdMs }),
     ...(extras.welcomeStore === undefined ? {} : { welcomeStore: extras.welcomeStore }),
+    ...(extras.diagnostics === undefined ? {} : { diagnostics: extras.diagnostics }),
     logger: { info() {}, warn() {}, error() {} },
   })
   return { router, runtime, messaging, store }
@@ -877,5 +880,63 @@ describe('SessionRouter M2 streaming and media', () => {
       connectionState: 'connected',
     })
     expect(snapshot?.sessionId).toBeUndefined()
+  })
+
+  it('/diag replies with a diagnostic summary and persists a full report', async () => {
+    const store = new Map<string, BindingRecord>()
+    let written: DiagnosticReport | undefined
+    const { router, runtime, messaging } = setup(store, {
+      diagnostics: {
+        environment: () => ({
+          pluginVersion: '0.1.4',
+          dshVersion: '0.3.0-rc.4',
+          streaming: true,
+          allowUsersConfigured: true,
+          allowUsersCount: 1,
+          isAllowed: openId => openId === 'ou_owner',
+          recentLogs: [{ at: 1_700_000_000_000, level: 'warn', message: 'feishu-bridge: sample warning' }],
+          gatewayStats: { accepted: 3, denied: 1, duplicate: 0, ignored: 0 },
+        }),
+        writeReport: async (report) => {
+          written = report
+          return '/tmp/dsh-feishu-link-diag.json'
+        },
+      },
+    })
+    const agent = runtime.seed()
+    store.set('chat-1', { sessionId: agent.id, workspaceId: 'ws_root', cwd: root, updatedAt: 1 })
+    runtime.workspaces = [{ id: 'ws_root', title: 'root-project', path: root, sessionIds: [agent.id] }]
+
+    await router.handleMessage(message('om_diag', '/diag'))
+
+    const reply = messaging.replies.at(-1)?.text ?? ''
+    expect(reply).toContain('dsh-feishu-link 诊断')
+    expect(reply).toContain('0.1.4')
+    expect(reply).toContain('0.3.0-rc.4')
+    expect(reply).toContain('connected')
+    expect(reply).toContain('sample warning')
+    expect(reply).toContain('/tmp/dsh-feishu-link-diag.json')
+    expect(written).toMatchObject({
+      pluginVersion: '0.1.4',
+      dshVersion: '0.3.0-rc.4',
+      chatId: 'chat-1',
+      senderOpenId: 'ou_owner',
+      senderAllowed: true,
+      streaming: true,
+      connectionState: 'connected',
+      gatewayStats: { accepted: 3, denied: 1, duplicate: 0, ignored: 0 },
+    })
+    expect(written?.binding?.sessionId).toBe(agent.id)
+    expect(written?.recentLogs[0]?.message).toContain('sample warning')
+    expect(runtime.promptCalls).toHaveLength(0)
+  })
+
+  it('/diag still reports when no report writer is configured', async () => {
+    const { router, messaging } = setup()
+    await router.handleMessage(message('om_diag_plain', '/diag'))
+    const reply = messaging.replies.at(-1)?.text ?? ''
+    expect(reply).toContain('dsh-feishu-link 诊断')
+    expect(reply).toContain('（尚未绑定会话）')
+    expect(reply).toContain('未能写入本地报告文件')
   })
 })

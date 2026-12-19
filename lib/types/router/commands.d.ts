@@ -9,6 +9,8 @@ export type ParsedCommand = {
 } | {
     name: 'status';
 } | {
+    name: 'diag';
+} | {
     name: 'sessions';
     all?: boolean;
 } | {

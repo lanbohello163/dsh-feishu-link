@@ -3,6 +3,7 @@ export type ParsedCommand =
   | { name: 'stop' }
   | { name: 'steer'; text: string }
   | { name: 'status' }
+  | { name: 'diag' }
   | { name: 'sessions'; all?: boolean }
   | { name: 'projects' }
   | { name: 'tasks' }
@@ -51,6 +52,10 @@ export function parseCommand(input: string): ParseCommandResult {
       return arg.length === 0
         ? { kind: 'command', command: { name: 'status' } }
         : usage('/status')
+    case 'diag':
+      return arg.length === 0
+        ? { kind: 'command', command: { name: 'diag' } }
+        : usage('/diag')
     case 'sessions':
       if (arg.length === 0) return { kind: 'command', command: { name: 'sessions' } }
       return arg.toLowerCase() === 'all'

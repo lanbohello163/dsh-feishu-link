@@ -149,3 +149,13 @@
   - `sendWelcomeOnce`：首次成功绑定（`createBoundAgent`、会话切换、项目自动绑定会话）或 `/pair` 成功后发一条欢迎语（提及 /help、常用指令与事件），标记通过 DomainDeliveryStore `welcome:<chatId>` 持久化，避免重复；无 store 时进程内 Set 去重。
   - README 权限补 `im:message.pins:write_only`、`im:message.pins:read`（新用户按文档配置后 Pin 才能成功），并写明只使用两个事件/回调。
 - 测试：新增欢迎一次、未绑定 console snapshot、帮助含事件、name 更新；全量 **28 文件 / 281 通过**，typecheck/build 通过。版本 0.1.3 发布 npm。
+
+## v12 增量（2026-12-19 10:50）：`/diag` 诊断指令
+
+- 新文件 `src/diagnostics.ts`：`RecentLogBuffer`（最近 80 条内存日志环）、`captureLogger`（包装已脱敏 logger 记录 info/warn/error）、`readPluginVersion` / `readDshVersion`（从 DSH_INSTALL_DIR 或已解析的 @deepseek-ai/dsh-storage-domain 兄弟 dsh 包读取版本）、`diagnosticReportPath`、`formatDiagnosticReport`。
+- 指令：`/diag`（无参数，commands.ts + HELP_TEXT + buildHelpCard 同步），router `handleDiag` 汇总：插件/DSH/Node 版本、连接状态与最近 20 次连接状态变化、streaming/streamThrottleMs/approvalMode/pinConsole/allowUsers、发送者是否在 allowUsers/paired、欢迎标记、binding、live agent 状态/模型/会话标题、队列与等待审批、最近 8 条 task（耗时/摘要/错误）、Gateway 累计计数、最近 80 条脱敏日志。
+- 报告写入 `~/.dsh/dsh-feishu-link-diag.json`（优先 DSH_HOME）；飞书回复摘要含报告路径和「把这句话发给桌面端 DSH」的可复制句子。即便飞书回复失败，报告仍会写。
+- 环境注入：`DiagnosticsPort` 经 `createBridge` → `SessionRouterOptions.diagnostics`；index 里把 `safeLogger` 再包一层 `captureLogger`，连接状态变化记入 `connectionHistory`；`MessageGateway.statistics()` 新增 accepted/denied/duplicate/ignored 计数。
+- 测试：commands `/diag` 及多余参数、help 卡片、gateway 计数、router /diag 摘要+报告写入（含无 writer 降级）、plugin-lifecycle 端到端（DSH_HOME 临时目录验证生成 JSON 且不泄漏 secret）。全量 **28 文件 / 287 通过**，typecheck/build 通过。
+- 实机验证（0.1.3 + rc.4 重载后）：飞书 `/diag` 收到 1644 字诊断回复，报告写入 `C:\Users\zxtech\.dsh\dsh-feishu-link-diag.json`（7387 bytes，pluginVersion=0.1.3、dshVersion=0.3.0-rc.4）。
+- README（中英）新增「排查：/diag」章节与指令表；版本 0.1.4 发布 npm。

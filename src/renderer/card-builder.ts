@@ -406,6 +406,7 @@ export function buildHelpCard(): CardObject {
     ['/stop', '中断当前任务'],
     ['/steer <内容>', '向运行中的任务追加引导'],
     ['/status', '查看连接、当前项目、会话、目录、模型与队列状态'],
+    ['/diag', '生成诊断报告：回复摘要，并写入 ~/.dsh/dsh-feishu-link-diag.json 供桌面端 DSH 排查'],
     ['/model <provider/model>', '切换当前会话模型'],
     ['/cwd <目录>', '校验目录后切换工作目录并新建会话'],
     ['/tasks · /task <id>', '查看持久化任务列表与任务详情'],

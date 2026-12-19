@@ -23,7 +23,7 @@ describe('plugin Config', () => {
 
   it('accepts whitelist and numeric overrides', () => {
     const config = Config({
-      appId: 'cli_example',
+      appId: 'cli_0123456789abcdef',
       allowUsers: ['ou_owner'],
       streamThrottleMs: 250,
       approvalTimeoutSec: 90,
@@ -35,7 +35,7 @@ describe('plugin Config', () => {
       feishuTaskMaxCompleted: 8,
     })
 
-    expect(config.appId).toBe('cli_example')
+    expect(config.appId).toBe('cli_0123456789abcdef')
     expect(config.allowUsers).toEqual(['ou_owner'])
     expect(config.streamThrottleMs).toBe(250)
     expect(config.approvalTimeoutSec).toBe(90)
@@ -49,5 +49,18 @@ describe('plugin Config', () => {
 
   it('rejects a non-string whitelist entry', () => {
     expect(() => Config({ allowUsers: [123 as never] })).toThrow()
+  })
+
+  it('validates the appId format and numeric bounds', () => {
+    expect(() => Config({ appId: 'cli_nothex' })).toThrow()
+    expect(() => Config({ appId: 'not-a-cli-id' })).toThrow()
+    expect(() => Config({ streamThrottleMs: 99 })).toThrow()
+    expect(() => Config({ streamThrottleMs: 5_001 })).toThrow()
+    expect(() => Config({ approvalTimeoutSec: 9 })).toThrow()
+    expect(() => Config({ approvalTimeoutSec: 3_601 })).toThrow()
+    expect(() => Config({ feishuTaskMaxCompleted: -1 })).toThrow()
+    expect(() => Config({ feishuTaskMaxCompleted: 1_001 })).toThrow()
+    expect(Config({ appId: 'cli_abcdef0123456789', streamThrottleMs: 100, approvalTimeoutSec: 10, feishuTaskMaxCompleted: 0 }).appId)
+      .toBe('cli_abcdef0123456789')
   })
 })

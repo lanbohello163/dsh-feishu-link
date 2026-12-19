@@ -181,3 +181,14 @@
 - 实机探测发现飞书 app registration 的 `action=poll` 在等待用户确认时返回 **HTTP 400** 且 JSON `error:"authorization_pending"`；原 `post()` 对非 2xx 先抛错，导致扫码后首轮轮询被误判为 error。修正：post 不再因非 2xx 抛错，begin 检查 `error`，poll 继续按 error 字段分派（authorization_pending / slow_down / access_denied / expired_token）。新增 HTTP 400 的 authorization_pending/slow_down 测试。
 - 真实 begin 端点 + QR 生成 + 首次 poll 已用 Node 直接调用新模块验证：begin 返回 user_code/verification URL（open.feishu.cn/page/launcher?user_code=...），QR dataURL 生成成功；首次 poll 返回 pending。
 - 版本 0.2.1 覆盖 npm 上的 0.2.0。
+
+## v14 增量（2026-12-19 16:05）：0.2.2 —— 外部评审问题修复
+
+- **P0 鉴权统一**：`ApprovalHubOptions` 新增可选 `isAllowed(operatorOpenId)`（优先于静态 allowUsers，保留 `allowUsers` 兼容旧测试/调用）；`src/index.ts` 新增统一 `canOperate(openId) = AccessControl(config.allowUsers).isAllowed(openId) || pairing?.isPaired(openId) === true`，同时注入 ApprovalHub、cardActionHandler、diagnosticsPort。之前 `/pair` 动态配对用户点审批卡会被 ApprovalHub 的静态白名单拒绝——已修复并补 ApprovalHub 单测（paired operator 通过 `isAllowed` 审批成功）。
+- **P0 依赖范围**：`peerDependencies` 中 `@deepseek-ai/dsh-*` 由精确 `0.3.0-rc.2` 放宽为 `^0.3.0-rc.2`（与 engines.dsh 一致）；`zod` 从 `4.6.6` 放宽为 `^4.6.6`；`devDependencies` 保留精确版本（pnpm-lock 更新 1 行）。
+- **P0 配置校验**：`src/config.ts`：appId `Schema.string().pattern(/^$|^cli_[0-9a-f]{16}$/)`（空串表示尚未配置）；streamThrottleMs `.min(100).max(5000)`；approvalTimeoutSec `.min(10).max(3600)`；feishuTaskMaxCompleted `.min(0).max(1000)`。`validateConfigPatch` 同步校验（AppID 格式、超时范围 10–3600、保留数 0–1000）；client 表单加 min/max 属性与前端校验。测试 fixture 里的 `cli_test`/`cli_example` 换成合法 `cli_0123456789abcdef`；config/config-rpc 补越界用例。
+- **P1 反馈**：cardActionHandler 现在同步返回飞书 toast（`{ toast: { type, content } }`）：approval 成功→success「已提交审批」，已处理/过期→warning；task:stop「正在停止任务…」、session:new/session:use/session:list/project:*、skill:use「已选择技能…」、model:select「正在切换模型…」、console:refresh。transport 原本已把 onCardAction 返回值回传 SDK。
+- **P1 资源回收**：保存 `user-questions/request` 的 disposer（函数或 `{dispose()}`），在 cleanup 中显式调用并清空；新增 `questionEventDisposer` 变量。
+- **P1 反向索引**：新文件 `src/store/session-chat-index.ts`（`createIndexedBindingStore`）：包装 BindingStore，`put` 后维护 sessionId→chatId 映射；index.ts 的 automationObserver.findChatBySession 与 user-questions 监听改用它（不再遍历 store.entries）。新增 tests/session-chat-index.test.ts（2 条）。
+- **未做/保留**：apply() 里 waitForStoredSecret 仍可能 blocked 最长 10s（需较大结构调整）；cardActionHandler 仍为单个大函数（if/else 链未拆成 dispatch table）；无 GitHub Release 流程。另 0.2.0 已做持久化去重/队列上限/流式卡片完成通知去重等。
+- 测试：**32 文件 / 314 通过**；覆盖率 Statements 76.83% / Branches 66.63% / Functions 74.67% / Lines 81.34%。版本 0.2.2 发布 npm。

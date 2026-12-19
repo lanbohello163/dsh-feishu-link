@@ -4,7 +4,7 @@ import { CONFIG_RPC_CHANNEL, registerConfigRpc, validateConfigPatch, type Config
 describe('validateConfigPatch', () => {
   it('accepts valid editable fields, trims values and ignores unknown keys', () => {
     expect(validateConfigPatch({
-      appId: ' cli_test ',
+      appId: ' cli_0123456789abcdef ',
       appSecretEnv: ' FEISHU_APP_SECRET ',
       appSecret: ' top-secret ',
       defaultCwd: ' D:/work ',
@@ -14,7 +14,7 @@ describe('validateConfigPatch', () => {
       approvalTimeoutSec: 45,
       unknown: 'ignored',
     })).toEqual({
-      appId: 'cli_test',
+      appId: 'cli_0123456789abcdef',
       appSecretEnv: 'FEISHU_APP_SECRET',
       appSecret: 'top-secret',
       defaultCwd: 'D:/work',
@@ -32,6 +32,10 @@ describe('validateConfigPatch', () => {
     { allowedWorkspaces: [1] },
     { appSecretEnv: 'not a ref' },
     { approvalTimeoutSec: 0 },
+    { appId: 'cli_invalid' },
+    { approvalTimeoutSec: 9 },
+    { approvalTimeoutSec: 3_601 },
+    { feishuTaskMaxCompleted: 1_001 },
     { streaming: 'yes' },
   ])('rejects invalid patch %j', (patch) => {
     expect(() => validateConfigPatch(patch)).toThrow()
@@ -57,7 +61,7 @@ describe('registerConfigRpc', () => {
       logger: { warn() {} },
     }
     const snapshot: ConfigRpcSnapshot = {
-      appId: 'cli_test', appSecretEnv: 'FEISHU_APP_SECRET', secretConfigured: false,
+      appId: 'cli_0123456789abcdef', appSecretEnv: 'FEISHU_APP_SECRET', secretConfigured: false,
       credentialsAvailable: true, defaultCwd: 'D:/work', allowedWorkspaces: [], streaming: true,
       approvalMode: 'feishu-first', approvalTimeoutSec: 120, connectionState: 'stopped',
       configAvailable: true, pairedUsers: [],
@@ -90,7 +94,7 @@ describe('registerConfigRpc', () => {
     expect(injected).toEqual([['connection', 'webServer', 'configEditor']])
     await expect(handler('get', null, undefined, { principal: { kind: 'anonymous' } })).resolves.toMatchObject({ ok: false })
     const got = await handler('get', null, undefined, { principal: { kind: 'owner' } })
-    expect(got).toMatchObject({ ok: true, value: { appId: 'cli_test' } })
+    expect(got).toMatchObject({ ok: true, value: { appId: 'cli_0123456789abcdef' } })
     await expect(handler('save', { streaming: false }, undefined, { principal: { kind: 'owner' } })).resolves.toEqual({ ok: true, value: null })
     await expect(handler('pairing.generate', null, undefined, { principal: { kind: 'owner' } })).resolves.toMatchObject({ ok: true, value: { code: '123456' } })
     await expect(handler('pairing.unpair', { openId: 'ou_x' }, undefined, { principal: { kind: 'owner' } })).resolves.toMatchObject({ ok: true })

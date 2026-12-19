@@ -25,6 +25,7 @@ import { PairingService } from './gateway/pairing.js'
 import { createSafeLogger } from './logging.js'
 import type { MessagingPort } from './router/session-router.js'
 import { DomainBindingStore, DomainDeliveryStore, DomainTaskStore, feishuDomainSpec } from './store/domain.js'
+import { createIndexedBindingStore } from './store/session-chat-index.js'
 import { TaskManager } from './tasks/task-manager.js'
 import {
   FeishuTaskSync,
@@ -52,6 +53,21 @@ export { buildApprovalCard, buildTaskCard } from './renderer/card-builder.js'
 
 export const name = 'dsh-feishu-link'
 export const inject = ['agents', 'storageDomain']
+
+/** Immediate Feishu card-callback toast while the async action runs. */
+const CARD_ACTION_TOASTS: Readonly<Record<string, string>> = {
+  'task:stop': '正在停止任务…',
+  'session:new': '正在新建会话…',
+  'session:use': '正在切换会话…',
+  'session:list': '正在加载会话列表…',
+  'project:switch': '正在切换项目…',
+  'project:new': '正在新建项目会话…',
+  'project:sessions': '正在加载项目会话…',
+  'project:list': '正在加载项目列表…',
+  'skill:use': '已选择技能…',
+  'model:select': '正在切换模型…',
+  'console:refresh': '正在刷新控制台…',
+}
 
 export interface FeishuTransportAdapter extends MessagingPort {
   start(): Promise<void>
@@ -229,6 +245,7 @@ export async function apply(
   let unprovide: (() => void) | undefined
   let closed = false
   let connectionWatchdog: ReturnType<typeof setInterval> | undefined
+  let questionEventDisposer: (() => void) | undefined
   const connectionHistory: Array<{ at: number; state: string }> = []
 
   const snapshotConfig = async (): Promise<ConfigRpcSnapshot> => {
@@ -338,7 +355,8 @@ export async function apply(
     domain.table('deliveries') as unknown as DedupeTableLike,
     deps.now ?? Date.now,
   )
-  const store = new DomainBindingStore(domain)
+  const indexedBindings = createIndexedBindingStore(new DomainBindingStore(domain))
+  const store = indexedBindings.store
   const taskStore = new DomainTaskStore(domain)
   const taskManager = new TaskManager({
     store: taskStore,
@@ -352,6 +370,12 @@ export async function apply(
     if (closed) return
     closed = true
     appRegistration.cancel()
+    try {
+      questionEventDisposer?.()
+    } catch (error) {
+      logger.warn(`feishu-bridge: question listener dispose failed: ${messageOf(error)}`)
+    }
+    questionEventDisposer = undefined
     if (connectionWatchdog !== undefined) {
       clearInterval(connectionWatchdog)
       connectionWatchdog = undefined
@@ -415,9 +439,17 @@ export async function apply(
     })
     transport = activeTransport
 
+    // One operator policy for every interactive surface: static allowUsers
+    // plus users who completed /pair. Approval buttons must use the same
+    // check as messages and ordinary card actions.
+    const access = new AccessControl(config.allowUsers)
+    const canOperate = (openId: string): boolean =>
+      access.isAllowed(openId) || pairing?.isPaired(openId) === true
+
     approvalHub = new ApprovalHub({
       transport: activeTransport,
       allowUsers: config.allowUsers,
+      isAllowed: canOperate,
       timeoutMs: config.approvalTimeoutSec * 1_000,
       logger,
       audit: (record) => {
@@ -503,8 +535,7 @@ export async function apply(
         pinConsole: config.pinConsole,
         allowUsersConfigured: config.allowUsers.length > 0,
         allowUsersCount: config.allowUsers.length,
-        isAllowed: openId => new AccessControl(config.allowUsers).isAllowed(openId)
-          || pairing?.isPaired(openId) === true,
+        isAllowed: canOperate,
         connectionHistory,
         ...(gateway === undefined ? {} : { gatewayStats: gateway.statistics() }),
         recentLogs: recentLogs.list(),
@@ -542,17 +573,18 @@ export async function apply(
         activeRuntime.setApprovalBinding(chatId, binding.sessionId)
       }
     }
-    const access = new AccessControl(config.allowUsers)
     cardActionHandler = (rawEvent: unknown) => {
       const parsed = parseCardAction(rawEvent)
       if (parsed === null) return undefined
-      if (!access.isAllowed(parsed.operatorOpenId) && pairing?.isPaired(parsed.operatorOpenId) !== true) {
+      if (!canOperate(parsed.operatorOpenId)) {
         logger.warn(`feishu-bridge: ignored card action from non-whitelisted operator ${parsed.operatorOpenId}`)
         return undefined
       }
       if (parsed.value.action === 'approval:decide') {
-        approvalHub?.handleButton({ operatorOpenId: parsed.operatorOpenId, value: parsed.value })
-        return undefined
+        const settled = approvalHub?.handleButton({ operatorOpenId: parsed.operatorOpenId, value: parsed.value }) === true
+        return settled
+          ? { toast: { type: 'success', content: '已提交审批' } }
+          : { toast: { type: 'warning', content: '审批已处理或已过期' } }
       }
       if (parsed.value.action === 'task:stop') {
         void router!.handleCardStop(parsed.chatId).then(async (stopped) => {
@@ -631,7 +663,8 @@ export async function apply(
           logger.warn(`feishu-bridge: console refresh action failed: ${messageOf(error)}`)
         })
       }
-      return undefined
+      const toast = CARD_ACTION_TOASTS[parsed.value.action]
+      return toast === undefined ? undefined : { toast: { type: 'info', content: toast } }
     }
     unprovide = ctx.provide('feishuBridge', {
       status: () => ({
@@ -655,10 +688,7 @@ export async function apply(
         return agents.get?.(sessionId)?.status === 'running'
       },
       findChatBySession: (sessionId) => {
-        for (const [chatId, binding] of store.entries?.() ?? []) {
-          if (binding.sessionId === sessionId) return chatId
-        }
-        return undefined
+        return indexedBindings.index.chatIdFor(sessionId)
       },
       sendCard: (chatId, card) => activeTransport.sendCardToChat(chatId, card),
       hasDelivered: key => deliveries.has(key),
@@ -677,18 +707,21 @@ export async function apply(
       try {
         // Prepend so bound sessions are answerable from Feishu even when the
         // Desktop Web remote-questions listener is registered earlier.
-        questionEvents.on('user-questions/request', async (request, next) => {
+        const disposer = questionEvents.on('user-questions/request', async (request, next) => {
           if (closed || questionBroker === undefined) return await next()
           const candidate = request as UserQuestionRequestLike
           const sessionId = typeof candidate.agent?.id === 'string' ? candidate.agent.id : undefined
           if (sessionId === undefined) return await next()
-          let chatId: string | undefined
-          for (const [id, binding] of store.entries?.() ?? []) {
-            if (binding.sessionId === sessionId) { chatId = id; break }
-          }
+          const chatId = indexedBindings.index.chatIdFor(sessionId)
           if (chatId === undefined) return await next()
           return await questionBroker.handle(chatId, candidate)
         }, { prepend: true })
+        if (typeof disposer === 'function') {
+          questionEventDisposer = disposer as () => void
+        } else if (disposer !== null && typeof disposer === 'object'
+          && typeof (disposer as { dispose?: unknown }).dispose === 'function') {
+          questionEventDisposer = () => (disposer as { dispose(): void }).dispose()
+        }
       } catch (error) {
         logger.warn(`feishu-bridge: could not register user-question answerer: ${messageOf(error)}`)
       }

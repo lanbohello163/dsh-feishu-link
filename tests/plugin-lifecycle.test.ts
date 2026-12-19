@@ -141,7 +141,7 @@ describe('plugin entry and lifecycle', () => {
   it('does not start when the app secret is missing from both env and inline config', async () => {
     const env = createContext()
     const factory = createFakeTransportFactory()
-    const config = Config({ appId: 'cli_test' })
+    const config = Config({ appId: 'cli_0123456789abcdef' })
 
     await apply(env.ctx as never, config, {
       createTransport: factory.createTransport,
@@ -156,7 +156,7 @@ describe('plugin entry and lifecycle', () => {
     const env = createContext()
     ;(env.ctx as unknown as { inject: unknown }).inject = () => {}
     const factory = createFakeTransportFactory()
-    const config = Config({ appId: 'cli_test', allowUsers: ['ou_owner'] })
+    const config = Config({ appId: 'cli_0123456789abcdef', allowUsers: ['ou_owner'] })
     setTimeout(() => {
       env.services.credentials = {
         resolve: async (ref: string) => ref === 'FEISHU_APP_SECRET' ? { value: 'late-secret', source: 'file' } : undefined,
@@ -178,7 +178,7 @@ describe('plugin entry and lifecycle', () => {
   it('restarts a terminally failed connection and stops restarting after disposal', async () => {
     const env = createContext()
     const factory = createFakeTransportFactory({ startError: new Error('ws down') })
-    const config = Config({ appId: 'cli_test', appSecret: 'secret', allowUsers: ['ou_owner'] })
+    const config = Config({ appId: 'cli_0123456789abcdef', appSecret: 'secret', allowUsers: ['ou_owner'] })
 
     await apply(env.ctx as never, config, {
       createTransport: factory.createTransport,
@@ -198,7 +198,7 @@ describe('plugin entry and lifecycle', () => {
   it('restarts a connection that stays in the starting state past the timeout', async () => {
     const env = createContext()
     const factory = createFakeTransportFactory()
-    const config = Config({ appId: 'cli_test', appSecret: 'secret', allowUsers: ['ou_owner'] })
+    const config = Config({ appId: 'cli_0123456789abcdef', appSecret: 'secret', allowUsers: ['ou_owner'] })
     await apply(env.ctx as never, config, {
       createTransport: factory.createTransport,
       env: {},
@@ -219,7 +219,7 @@ describe('plugin entry and lifecycle', () => {
     const env = createContext()
     const factory = createFakeTransportFactory()
     const config = Config({
-      appId: 'cli_test',
+      appId: 'cli_0123456789abcdef',
       appSecretEnv: 'CUSTOM_FEISHU_SECRET',
       appSecret: 'inline-secret',
       allowUsers: ['ou_owner'],
@@ -235,7 +235,7 @@ describe('plugin entry and lifecycle', () => {
     expect(env.opened[0]).toMatchObject({ name: 'feishu_bridge', version: 1 })
     expect(factory.calls.options).toHaveLength(1)
     expect(factory.calls.options[0]).toMatchObject({
-      appId: 'cli_test',
+      appId: 'cli_0123456789abcdef',
       appSecret: 'env-secret',
     })
     expect(typeof factory.calls.options[0]!.onEvent).toBe('function')
@@ -256,7 +256,7 @@ describe('plugin entry and lifecycle', () => {
   it('warns when allowUsers is empty but still loads the transport so the user can discover open_id values', async () => {
     const env = createContext()
     const factory = createFakeTransportFactory()
-    const config = Config({ appId: 'cli_test', appSecret: 'secret', allowUsers: [] })
+    const config = Config({ appId: 'cli_0123456789abcdef', appSecret: 'secret', allowUsers: [] })
 
     await apply(env.ctx as never, config, { createTransport: factory.createTransport, env: {} })
     await new Promise(resolve => setImmediate(resolve))
@@ -268,7 +268,7 @@ describe('plugin entry and lifecycle', () => {
   it('logs an asynchronous WebSocket start failure without making apply reject', async () => {
     const env = createContext()
     const factory = createFakeTransportFactory({ startError: new Error('network refused') })
-    const config = Config({ appId: 'cli_test', appSecret: 'secret', allowUsers: ['ou_owner'] })
+    const config = Config({ appId: 'cli_0123456789abcdef', appSecret: 'secret', allowUsers: ['ou_owner'] })
 
     await expect(apply(env.ctx as never, config, {
       createTransport: factory.createTransport,
@@ -283,7 +283,7 @@ describe('plugin entry and lifecycle', () => {
   it('closes storage even if transport.close throws during disposal', async () => {
     const env = createContext()
     const factory = createFakeTransportFactory({ closeError: new Error('close failed') })
-    const config = Config({ appId: 'cli_test', appSecret: 'secret', allowUsers: ['ou_owner'] })
+    const config = Config({ appId: 'cli_0123456789abcdef', appSecret: 'secret', allowUsers: ['ou_owner'] })
     await apply(env.ctx as never, config, { createTransport: factory.createTransport, env: {} })
     await new Promise(resolve => setImmediate(resolve))
 
@@ -296,7 +296,7 @@ describe('plugin entry and lifecycle', () => {
 
   it('closes the opened storage domain when transport construction throws', async () => {
     const env = createContext()
-    const config = Config({ appId: 'cli_test', appSecret: 'secret', allowUsers: ['ou_owner'] })
+    const config = Config({ appId: 'cli_0123456789abcdef', appSecret: 'secret', allowUsers: ['ou_owner'] })
 
     await expect(apply(env.ctx as never, config, {
       env: {},
@@ -310,7 +310,7 @@ describe('plugin entry and lifecycle', () => {
     const env = createContext()
     const factory = createFakeTransportFactory()
     const config = Config({
-      appId: 'cli_test',
+      appId: 'cli_0123456789abcdef',
       appSecret: 'secret',
       allowUsers: ['ou_owner'],
       defaultCwd: 'D:/work',
@@ -322,7 +322,7 @@ describe('plugin entry and lifecycle', () => {
     const service = env.services.feishuBridge as FeishuBridgeService
     expect(service.status()).toEqual({
       connectionState: 'connected',
-      appId: 'cli_test',
+      appId: 'cli_0123456789abcdef',
       defaultCwd: 'D:/work',
       allowUsersConfigured: true,
       allowedWorkspacesConfigured: 1,
@@ -356,7 +356,7 @@ describe('plugin entry and lifecycle', () => {
     env.ctx.agents.list = () => []
     env.ctx.agents.get = () => undefined
     const config = Config({
-      appId: 'cli_test', appSecret: 'secret', allowUsers: ['ou_owner'], defaultCwd: cwd,
+      appId: 'cli_0123456789abcdef', appSecret: 'secret', allowUsers: ['ou_owner'], defaultCwd: cwd,
     })
     await apply(env.ctx as never, config, { createTransport: factory.createTransport, env: {} })
     await new Promise(resolve => setImmediate(resolve))
@@ -370,10 +370,11 @@ describe('plugin entry and lifecycle', () => {
     await new Promise(resolve => setImmediate(resolve))
     expect(factory.calls.sentTexts).toHaveLength(0)
 
-    handler!({
+    const toastReply = handler!({
       operator: { open_id: 'ou_owner' }, context: { open_chat_id: 'chat-1', open_message_id: 'card-1' },
         action: { value: { type: 'project:switch', workspaceId: 'ws_1' } },
     })
+    expect(JSON.stringify(toastReply)).toContain('正在切换项目')
     await waitFor(() => factory.calls.sentTexts.length > 0)
     expect(factory.calls.sentTexts.some(entry => entry.text.includes('已切换到项目 bridge'))).toBe(true)
 
@@ -394,7 +395,7 @@ describe('plugin entry and lifecycle', () => {
     const env = createContext()
     const factory = createFakeTransportFactory()
     const config = Config({
-      appId: 'cli_test', appSecret: 'secret', allowUsers: ['ou_owner'], defaultCwd: 'D:/work',
+      appId: 'cli_0123456789abcdef', appSecret: 'secret', allowUsers: ['ou_owner'], defaultCwd: 'D:/work',
     })
     try {
       await apply(env.ctx as never, config, { createTransport: factory.createTransport, env: {} })

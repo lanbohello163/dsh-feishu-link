@@ -84,7 +84,11 @@ export function validateConfigPatch(value: unknown): ConfigRpcPatch {
   const patch: ConfigRpcPatch = {}
   if (record.appId !== undefined) {
     if (typeof record.appId !== 'string') throw new Error('appId 必须是字符串')
-    patch.appId = record.appId.trim()
+    const appId = record.appId.trim()
+    if (appId.length > 0 && !/^cli_[0-9a-f]{16}$/.test(appId)) {
+      throw new Error('App ID 格式无效：应为 cli_ 加 16 位十六进制字符')
+    }
+    patch.appId = appId
   }
   if (record.appSecretEnv !== undefined) {
     if (typeof record.appSecretEnv !== 'string') throw new Error('appSecretEnv 必须是字符串')
@@ -117,8 +121,9 @@ export function validateConfigPatch(value: unknown): ConfigRpcPatch {
     patch.approvalMode = record.approvalMode
   }
   if (record.approvalTimeoutSec !== undefined) {
-    if (typeof record.approvalTimeoutSec !== 'number' || !Number.isFinite(record.approvalTimeoutSec) || record.approvalTimeoutSec <= 0) {
-      throw new Error('approvalTimeoutSec 必须是正数')
+    if (typeof record.approvalTimeoutSec !== 'number' || !Number.isFinite(record.approvalTimeoutSec)
+      || record.approvalTimeoutSec < 10 || record.approvalTimeoutSec > 3_600) {
+      throw new Error('approvalTimeoutSec 必须在 10 到 3600 秒之间')
     }
     patch.approvalTimeoutSec = record.approvalTimeoutSec
   }
@@ -142,8 +147,9 @@ export function validateConfigPatch(value: unknown): ConfigRpcPatch {
   }
   if (record.feishuTaskMaxCompleted !== undefined) {
     if (typeof record.feishuTaskMaxCompleted !== 'number' || !Number.isFinite(record.feishuTaskMaxCompleted)
-      || record.feishuTaskMaxCompleted < 0 || !Number.isInteger(record.feishuTaskMaxCompleted)) {
-      throw new Error('feishuTaskMaxCompleted 必须是非负整数')
+      || record.feishuTaskMaxCompleted < 0 || record.feishuTaskMaxCompleted > 1_000
+      || !Number.isInteger(record.feishuTaskMaxCompleted)) {
+      throw new Error('feishuTaskMaxCompleted 必须是 0 到 1000 的整数')
     }
     patch.feishuTaskMaxCompleted = record.feishuTaskMaxCompleted
   }

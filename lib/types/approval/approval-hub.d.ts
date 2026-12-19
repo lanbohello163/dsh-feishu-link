@@ -38,7 +38,10 @@ export interface ApprovalButtonInput {
 }
 export interface ApprovalHubOptions {
     transport: ApprovalCardTransport;
-    allowUsers: readonly string[];
+    /** Static allowlist. Kept for compatibility with direct callers/tests. */
+    allowUsers?: readonly string[];
+    /** Unified operator check (static allowUsers OR dynamically paired users). Takes precedence over allowUsers. */
+    isAllowed?: (operatorOpenId: string) => boolean;
     timeoutMs?: number;
     now?: () => number;
     generateId?: () => string;
@@ -52,6 +55,7 @@ export interface ApprovalHubOptions {
 export declare class ApprovalHub {
     private readonly transport;
     private readonly allowUsers;
+    private readonly isAllowed;
     private readonly timeoutMs;
     private readonly now;
     private readonly generateId;

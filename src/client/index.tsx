@@ -243,13 +243,13 @@ export function ConfigurationPage(props: PageProps) {
 
   const validateSettings = (draft: Draft): { timeout: number; maxCompleted: number } | null => {
     const timeout = Number(draft.approvalTimeoutSec)
-    if (!Number.isFinite(timeout) || timeout <= 0) {
-      setError('审批超时必须是大于 0 的数字（秒）')
+    if (!Number.isFinite(timeout) || timeout < 10 || timeout > 3600) {
+      setError('审批超时必须在 10 到 3600 秒之间')
       return null
     }
     const maxCompleted = Number(draft.feishuTaskMaxCompleted)
-    if (!Number.isInteger(maxCompleted) || maxCompleted < 0) {
-      setError('保留已完成任务数必须是非负整数')
+    if (!Number.isInteger(maxCompleted) || maxCompleted < 0 || maxCompleted > 1000) {
+      setError('保留已完成任务数必须是 0 到 1000 的整数')
       return null
     }
     return { timeout, maxCompleted }
@@ -260,6 +260,10 @@ export function ConfigurationPage(props: PageProps) {
     if (draft === null || snapshot === null) return
     if (draft.appId.trim().length === 0) {
       setError('请填写 App ID')
+      return
+    }
+    if (!/^cli_[0-9a-f]{16}$/.test(draft.appId.trim())) {
+      setError('App ID 格式无效：应为 cli_ 加 16 位十六进制字符（例如 cli_0123456789abcdef）')
       return
     }
     if (draft.appSecret.trim().length > 0 && !snapshot.credentialsAvailable) {
@@ -532,7 +536,7 @@ export function ConfigurationPage(props: PageProps) {
           </select>
         </label>
         <label className="fb-field">审批超时（秒）
-          <input className="fb-input" type="number" min="1" step="1" value={draft.approvalTimeoutSec} disabled={busy}
+          <input className="fb-input" type="number" min="10" max="3600" step="1" value={draft.approvalTimeoutSec} disabled={busy}
             onChange={event => update('approvalTimeoutSec', event.target.value)} />
         </label>
       </div>
@@ -563,7 +567,7 @@ export function ConfigurationPage(props: PageProps) {
             onChange={event => update('feishuTaskListGuid', event.target.value)} />
         </label>
         <label className="fb-field">保留最近已完成的飞书任务数（Top N）
-          <input className="fb-input" type="number" min="0" step="1" value={draft.feishuTaskMaxCompleted} disabled={busy}
+          <input className="fb-input" type="number" min="0" max="1000" step="1" value={draft.feishuTaskMaxCompleted} disabled={busy}
             onChange={event => update('feishuTaskMaxCompleted', event.target.value)} />
         </label>
       </div>

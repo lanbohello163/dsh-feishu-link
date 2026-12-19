@@ -77,7 +77,7 @@ describe('bridge integration', () => {
     const runtime = new FakeRuntime()
     const messaging = new FakeMessaging()
     const store = new MemoryStore()
-    const config = Config({ appId: 'cli_test', allowUsers, defaultCwd: root })
+    const config = Config({ appId: 'cli_0123456789abcdef', allowUsers, defaultCwd: root })
     const bridge = createBridge({
       config,
       runtime,

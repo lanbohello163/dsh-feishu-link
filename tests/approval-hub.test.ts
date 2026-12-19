@@ -113,6 +113,27 @@ describe('ApprovalHub', () => {
     })).toBe(false)
   })
 
+  it('accepts a dynamically paired operator through the unified isAllowed policy', async () => {
+    const transport = new FakeApprovalTransport()
+    const paired = new Set<string>()
+    const hub = new ApprovalHub({
+      transport,
+      allowUsers: ['ou_owner'],
+      isAllowed: openId => openId === 'ou_owner' || paired.has(openId),
+      timeoutMs: 120_000,
+      generateId: () => 'ap1',
+      logger: { info() {}, warn() {}, error() {} },
+    })
+    const promise = hub.request(requestInput())
+    await until(() => transport.cards.length === 1)
+    paired.add('ou_paired')
+    expect(await hub.handleButton({
+      operatorOpenId: 'ou_paired',
+      value: { action: 'approval', approvalId: 'ap1', decision: 'allow' },
+    })).toBe(true)
+    await expect(promise).resolves.toBe('allowed-once')
+  })
+
   it('times out as rejected and updates the card', async () => {
     const { transport, hub, decisions } = setup(1_000)
     const promise = hub.request(requestInput())

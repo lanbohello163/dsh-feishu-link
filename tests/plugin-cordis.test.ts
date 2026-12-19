@@ -50,7 +50,7 @@ describe('plugin under a real Cordis context', () => {
     }
 
     const fiber = await ctx.plugin(plugin, Config({
-      appId: 'cli_test',
+      appId: 'cli_0123456789abcdef',
       appSecret: 'secret',
       allowUsers: ['ou_owner'],
     }))

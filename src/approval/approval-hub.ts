@@ -48,7 +48,10 @@ export interface ApprovalButtonInput {
 
 export interface ApprovalHubOptions {
   transport: ApprovalCardTransport
-  allowUsers: readonly string[]
+  /** Static allowlist. Kept for compatibility with direct callers/tests. */
+  allowUsers?: readonly string[]
+  /** Unified operator check (static allowUsers OR dynamically paired users). Takes precedence over allowUsers. */
+  isAllowed?: (operatorOpenId: string) => boolean
   timeoutMs?: number
   now?: () => number
   generateId?: () => string
@@ -78,6 +81,7 @@ const silentLogger: LoggerLike = { info() {}, warn() {}, error() {} }
 export class ApprovalHub {
   private readonly transport: ApprovalCardTransport
   private readonly allowUsers: ReadonlySet<string>
+  private readonly isAllowed: (operatorOpenId: string) => boolean
   private readonly timeoutMs: number
   private readonly now: () => number
   private readonly generateId: () => string
@@ -88,6 +92,7 @@ export class ApprovalHub {
   constructor(options: ApprovalHubOptions) {
     this.transport = options.transport
     this.allowUsers = new Set(options.allowUsers)
+    this.isAllowed = options.isAllowed ?? (operatorOpenId => this.allowUsers.has(operatorOpenId))
     this.timeoutMs = options.timeoutMs ?? 120_000
     this.now = options.now ?? Date.now
     this.generateId = options.generateId ?? randomUUID
@@ -230,7 +235,7 @@ export class ApprovalHub {
     if (typeof id !== 'string' || decision === undefined) return false
     const pending = this.pending.get(id)
     if (pending === undefined) return false
-    if (!this.allowUsers.has(click.operatorOpenId)) {
+    if (!this.isAllowed(click.operatorOpenId)) {
       this.logger.warn(`feishu-bridge: ignored approval click from non-whitelisted operator ${click.operatorOpenId}`)
       return false
     }

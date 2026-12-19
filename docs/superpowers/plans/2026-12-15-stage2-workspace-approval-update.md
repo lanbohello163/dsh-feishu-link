@@ -175,3 +175,9 @@
 - **CI**：`.github/workflows/ci.yml`（pnpm 11 + Node 24：install --frozen-lockfile、typecheck、test、build、test:coverage、pnpm pack + tarball 断言、upload lcov artifact）。
 - 注意：本机加入 qrcode 依赖后 plug in manager `set_plugin` 返回 `restart-required`（package-moved），未重启当前 DSH 实例；新代码的 live 验证需重启后进行。已在单元/集成测试验证。
 - 版本 0.2.0 发布 npm。
+
+## v13.1 修正（2026-12-19 14:32）：0.2.1
+
+- 实机探测发现飞书 app registration 的 `action=poll` 在等待用户确认时返回 **HTTP 400** 且 JSON `error:"authorization_pending"`；原 `post()` 对非 2xx 先抛错，导致扫码后首轮轮询被误判为 error。修正：post 不再因非 2xx 抛错，begin 检查 `error`，poll 继续按 error 字段分派（authorization_pending / slow_down / access_denied / expired_token）。新增 HTTP 400 的 authorization_pending/slow_down 测试。
+- 真实 begin 端点 + QR 生成 + 首次 poll 已用 Node 直接调用新模块验证：begin 返回 user_code/verification URL（open.feishu.cn/page/launcher?user_code=...），QR dataURL 生成成功；首次 poll 返回 pending。
+- 版本 0.2.1 覆盖 npm 上的 0.2.0。

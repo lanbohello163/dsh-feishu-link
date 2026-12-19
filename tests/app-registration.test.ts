@@ -91,6 +91,24 @@ describe('FeishuAppRegistrationFlow', () => {
     expect(await expiredFlow.poll()).toEqual({ state: 'expired' })
   })
 
+  it('treats HTTP 400 authorization_pending as pending, not as an error', async () => {
+    const { fetchImpl } = makeFetch([
+      jsonResponse(beginBody),
+      jsonResponse({ error: 'authorization_pending', error_description: '' }, 400),
+      jsonResponse({ error: 'slow_down' }, 400),
+      jsonResponse({ error: 'authorization_pending' }, 400),
+    ])
+    let now = 0
+    const flow = new FeishuAppRegistrationFlow({ fetch: fetchImpl, now: () => now })
+    await flow.begin()
+    expect(await flow.poll()).toEqual({ state: 'pending' })
+    expect(flow.isActive()).toBe(true)
+    now += 5_000
+    expect(await flow.poll()).toEqual({ state: 'pending' })
+    now += 10_000
+    expect(await flow.poll()).toEqual({ state: 'pending' })
+  })
+
   it('backs off after slow_down and reports lark tenants as unsupported', async () => {
     const { fetchImpl } = makeFetch([
       jsonResponse(beginBody),

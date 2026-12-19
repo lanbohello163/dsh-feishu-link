@@ -97,6 +97,10 @@ export class FeishuAppRegistrationFlow {
       request_user_info: 'open_id tenant_brand',
     })
     const data = await this.post(body)
+    const beginError = asString(data.error)
+    if (beginError !== undefined) {
+      throw new Error(`飞书扫码绑定暂时不可用：${asString(data.error_description) ?? beginError}`)
+    }
     const deviceCode = asString(data.device_code)
     const userCode = asString(data.user_code)
     if (deviceCode === undefined || userCode === undefined) {
@@ -212,10 +216,6 @@ export class FeishuAppRegistrationFlow {
     }
     const data = asRecord(json)
     if (data === undefined) throw new Error(`飞书开放平台返回了无效响应（HTTP ${response.status}）`)
-    if (response.ok === false) {
-      const detail = asString(data.error_description) ?? asString(data.error) ?? `HTTP ${response.status}`
-      throw new Error(detail)
-    }
     return data
   }
 }

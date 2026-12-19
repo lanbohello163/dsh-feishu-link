@@ -24,6 +24,13 @@ export declare function extractProducedFilePaths(events: readonly ProducedFileEv
     baselineSeq?: number;
     turn?: number;
 }): string[];
+/**
+ * Extract local artifact paths the Agent referenced in its final answer:
+ * markdown images (`![alt](<C:\path\image.png>)`) and markdown links to
+ * absolute shareable files (`[report](<C:\path\report.pdf>)`). HTTP(S) URLs,
+ * data URLs and non-shareable paths are ignored.
+ */
+export declare function extractReferencedArtifactPaths(text: string): string[];
 export interface DeliverableFile {
     path: string;
     fileName: string;

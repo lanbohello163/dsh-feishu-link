@@ -117,6 +117,38 @@ export function extractProducedFilePaths(
   return result
 }
 
+/**
+ * Extract local artifact paths the Agent referenced in its final answer:
+ * markdown images (`![alt](<C:\path\image.png>)`) and markdown links to
+ * absolute shareable files (`[report](<C:\path\report.pdf>)`). HTTP(S) URLs,
+ * data URLs and non-shareable paths are ignored.
+ */
+export function extractReferencedArtifactPaths(text: string): string[] {
+  const result: string[] = []
+  const seen = new Set<string>()
+  const add = (value: string): void => {
+    if (value.length === 0 || seen.has(value)) return
+    if (!isShareableArtifact(value)) return
+    seen.add(value)
+    result.push(value)
+  }
+  const pattern = /(!?)\[([^\]]*)\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(?:\s+["'][^"']*["'])?\s*\)/g
+  for (const match of text.matchAll(pattern)) {
+    const isImage = match[1] === '!'
+    let target = (match[3] ?? match[4] ?? '').trim()
+    if (target.length === 0) continue
+    if (/^(?:https?:|data:|mailto:)/i.test(target)) continue
+    if (target.toLowerCase().startsWith('file://')) {
+      try { target = decodeURIComponent(new URL(target).pathname).replace(/^\/([A-Za-z]:)/, '$1') } catch { continue }
+    }
+    // Bare links to relative files are too ambiguous (often source/docs references);
+    // images and absolute local file links are explicit enough to send.
+    if (!isImage && !isAbsolute(target)) continue
+    add(target)
+  }
+  return result
+}
+
 export interface DeliverableFile {
   path: string
   fileName: string

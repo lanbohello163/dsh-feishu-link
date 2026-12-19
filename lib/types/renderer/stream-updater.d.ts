@@ -32,10 +32,13 @@ export declare class StreamUpdater {
     private closed;
     private dirty;
     private lastSentAt;
+    private lastFlushOk;
     private timer;
     private queue;
     constructor(options: StreamUpdaterOptions);
     get cardMessageId(): string | undefined;
+    /** Whether the most recent card patch (usually the terminal one) succeeded. */
+    get lastFlushSucceeded(): boolean;
     start(originalMessageId: string): Promise<string>;
     update(patch: Partial<TaskCardState>): void;
     complete(patch?: Partial<TaskCardState>): Promise<void>;

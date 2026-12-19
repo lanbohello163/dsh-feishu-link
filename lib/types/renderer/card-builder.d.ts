@@ -1,4 +1,11 @@
 import type { AgentSkillSummary, TaskRecord } from '../types.js';
+/**
+ * Feishu card markdown interprets `![alt](target)` as an image *key* and
+ * rejects the whole card update (HTTP 400 / 230099) when the target is a local
+ * path or URL. The bridge sends such files as real uploads separately, so in
+ * the card text turn markdown images into plain readable text.
+ */
+export declare function sanitizeCardMarkdown(text: string): string;
 export type TaskCardStatus = 'running' | 'waiting_approval' | 'completed' | 'cancelled' | 'failed';
 export type ToolViewStatus = 'running' | 'completed' | 'failed' | 'cancelled';
 export interface ToolCallView {

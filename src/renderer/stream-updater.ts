@@ -45,6 +45,7 @@ export class StreamUpdater {
   private closed = false
   private dirty = false
   private lastSentAt = 0
+  private lastFlushOk = true
   private timer: ReturnType<typeof setTimeout> | undefined
   private queue: Promise<void> = Promise.resolve()
 
@@ -61,6 +62,11 @@ export class StreamUpdater {
 
   get cardMessageId(): string | undefined {
     return this.messageId
+  }
+
+  /** Whether the most recent card patch (usually the terminal one) succeeded. */
+  get lastFlushSucceeded(): boolean {
+    return this.lastFlushOk
   }
 
   async start(originalMessageId: string): Promise<string> {
@@ -124,6 +130,7 @@ export class StreamUpdater {
       ...(this.maxReasoningChars === undefined ? {} : { maxReasoningChars: this.maxReasoningChars }),
     })
     const sent = await this.patchWithRetry(this.messageId, card)
+    this.lastFlushOk = sent
     if (sent) this.lastSentAt = this.now()
     if (this.dirty && !this.closed) this.schedule()
   }

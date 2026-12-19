@@ -8,6 +8,7 @@ import {
   buildSkillListCard,
   buildTaskNotificationCard,
   buildTaskCard,
+  sanitizeCardMarkdown,
   truncateCardText,
 } from '../src/renderer/card-builder.js'
 
@@ -265,5 +266,19 @@ describe('card builder', () => {
     expect(serialized).toContain('✅ 已完成：阅读现有代码')
     expect(serialized).toContain('🔄 进行中：修改结算逻辑')
     expect(serialized).toContain('⬜ 待处理：运行相关测试')
+  })
+
+  it('sanitizes markdown image syntax so Feishu card updates do not fail on local image paths', () => {
+    const answer = '随机抽到这张：\n\n![随机图片](<C:\\Users\\zxtech\\Pictures\\Clip@1x.png>)'
+    expect(sanitizeCardMarkdown(answer)).toBe(
+      '随机抽到这张：\n\n🖼 随机图片（C:\\Users\\zxtech\\Pictures\\Clip@1x.png）',
+    )
+    const serialized = JSON.stringify(buildTaskCard({
+      chatId: 'oc_chat', status: 'completed', startedAt: 1_000, finishedAt: 2_000,
+      answer, reasoning: '思考 ![内部](<C:\\secret\\shot.png>)', tools: [],
+    }))
+    expect(serialized).not.toContain('![')
+    expect(serialized).toContain('🖼 随机图片')
+    expect(serialized).toContain('🖼 内部')
   })
 })

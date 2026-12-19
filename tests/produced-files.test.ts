@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import {
   collectDeliverableFiles,
   extractProducedFilePaths,
+  extractReferencedArtifactPaths,
   isImageArtifact,
   isShareableArtifact,
 } from '../src/renderer/produced-files.js'
@@ -78,6 +79,23 @@ describe('produced file extraction', () => {
     })
     // baseline after the tool call: the earlier file is not attributed to the new turn.
     expect(promptOutcomeFromEvents(events, 1)).toEqual({ kind: 'completed', text: '已完成' })
+  })
+
+  it('extracts local artifacts referenced in the final answer and ignores URLs/source links', () => {
+    const text = [
+      '随机抽到这张图片（`Pictures\\Clip@1x.png`，750×549）：',
+      '',
+      '![随机图片](<C:\\Users\\zxtech\\Pictures\\Clip@1x.png>)',
+      '[报告](<D:\\proj\\out\\report.pdf>)',
+      '[源码](D:\\proj\\src\\main.ts)',
+      '![远程](https://example.com/a.png)',
+      '![相对](images/diagram.png)',
+    ].join('\n')
+    expect(extractReferencedArtifactPaths(text)).toEqual([
+      'C:\\Users\\zxtech\\Pictures\\Clip@1x.png',
+      'D:\\proj\\out\\report.pdf',
+      'images/diagram.png',
+    ])
   })
 })
 

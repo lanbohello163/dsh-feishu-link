@@ -16,6 +16,7 @@ import {
   MAX_CARD_ANSWER_CHARS,
   buildHelpCard,
   buildModelListCard,
+  sanitizeCardMarkdown,
   buildProjectListCard,
   buildSessionListCard,
   buildSkillListCard,
@@ -40,7 +41,7 @@ import type { PairingService } from '../gateway/pairing.js'
 import type { FeishuTaskSync } from '../tasks/feishu-task-sync.js'
 import { extractFeishuTaskGuid } from '../tasks/feishu-task-link.js'
 import type { PendingQuestionPort } from '../questions/question-broker.js'
-import { collectDeliverableFiles } from '../renderer/produced-files.js'
+import { collectDeliverableFiles, extractReferencedArtifactPaths } from '../renderer/produced-files.js'
 import {
   formatDiagnosticReport,
   type DiagnosticReport,
@@ -989,6 +990,12 @@ export class SessionRouter {
           answer: answerText,
           ...(sendLongFile ? { notice: '完整回答已作为文件发送。' } : {}),
         })
+        if (!updater.lastFlushSucceeded) {
+          // The card update was rejected (e.g. malformed markdown). Fall back
+          // to a plain text reply so the final answer is not lost.
+          this.logger.warn('feishu-bridge: final card update failed; sending the answer as plain text')
+          await this.reply(message.messageId, sanitizeCardMarkdown(answerText))
+        }
         await this.finalizeTrackedTask(task, trackedStatus, {
           summary: answerText,
           ...(trackedError === undefined ? {} : { error: trackedError }),
@@ -1008,7 +1015,7 @@ export class SessionRouter {
           }
         }
         if (outcome.kind === 'completed' || outcome.kind === 'empty') {
-          await this.sendProducedFiles(message, cwd, outcome.files)
+          await this.sendProducedFiles(message, cwd, this.collectProducedCandidates(outcome))
         }
         return
       }
@@ -1032,7 +1039,7 @@ export class SessionRouter {
           break
       }
       if (outcome.kind === 'completed' || outcome.kind === 'empty') {
-        await this.sendProducedFiles(message, cwd, outcome.files)
+        await this.sendProducedFiles(message, cwd, this.collectProducedCandidates(outcome))
       }
     } catch (error) {
       this.logger.error(`feishu-bridge: failed to process message: ${errorMessage(error)}`)
@@ -1114,6 +1121,17 @@ export class SessionRouter {
       cwd,
       ...(workspaceId === undefined ? {} : { workspaceId }),
     }
+  }
+
+  /** Candidate files to auto-send: tool-written files plus local artifacts referenced in the answer. */
+  private collectProducedCandidates(
+    outcome: Extract<PromptOutcome, { kind: 'completed' | 'empty' }>,
+  ): string[] | undefined {
+    const files = [...(outcome.files ?? [])]
+    // The Agent may reference an existing local image in its final markdown
+    // instead of writing a new one (for example "send me a picture").
+    if (outcome.kind === 'completed') files.push(...extractReferencedArtifactPaths(outcome.text))
+    return files.length > 0 ? files : undefined
   }
 
   /**

@@ -1,5 +1,23 @@
 import type { AgentSkillSummary, TaskRecord } from '../types.js'
 
+/**
+ * Feishu card markdown interprets `![alt](target)` as an image *key* and
+ * rejects the whole card update (HTTP 400 / 230099) when the target is a local
+ * path or URL. The bridge sends such files as real uploads separately, so in
+ * the card text turn markdown images into plain readable text.
+ */
+export function sanitizeCardMarkdown(text: string): string {
+  return text.replace(
+    /!\[([^\]]*)\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(?:\s+["'][^"']*["'])?\s*\)/g,
+    (_match, altRaw: string, angleTarget: string | undefined, bareTarget: string | undefined) => {
+      const alt = altRaw.trim()
+      const target = (angleTarget ?? bareTarget ?? '').trim()
+      const label = alt.length > 0 ? alt : '图片'
+      return target.length > 0 ? `🖼 ${label}（${target}）` : `🖼 ${label}`
+    },
+  )
+}
+
 export type TaskCardStatus = 'running' | 'waiting_approval' | 'completed' | 'cancelled' | 'failed'
 export type ToolViewStatus = 'running' | 'completed' | 'failed' | 'cancelled'
 
@@ -160,7 +178,7 @@ export function buildTaskCard(state: TaskCardState, options: TaskCardOptions = {
       },
       elements: [{
         tag: 'markdown',
-        content: `${truncated.text}${truncated.truncated ? '\n\n…（思考已截断）' : ''}`,
+        content: `${sanitizeCardMarkdown(truncated.text)}${truncated.truncated ? '\n\n…（思考已截断）' : ''}`,
       }],
     })
   }
@@ -197,7 +215,7 @@ export function buildTaskCard(state: TaskCardState, options: TaskCardOptions = {
     const truncated = truncateText(state.answer, maxAnswer)
     elements.push({
       tag: 'markdown',
-      content: `${truncated.text}${truncated.truncated ? '\n\n…（回答已截断，完整内容将作为文件发送）' : ''}`,
+      content: `${sanitizeCardMarkdown(truncated.text)}${truncated.truncated ? '\n\n…（回答已截断，完整内容将作为文件发送）' : ''}`,
     })
   } else if (state.status === 'running') {
     elements.push({ tag: 'markdown', content: '正在等待模型输出…' })

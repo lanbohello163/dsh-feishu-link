@@ -118,6 +118,7 @@ class RichMessaging {
   chats: Array<{ chatId: string; text: string }> = []
   cards: Array<{ chatId: string; card: Record<string, unknown> }> = []
   files: Array<{ messageId: string; fileName: string; buffer: Buffer }> = []
+  images: Array<{ messageId: string; fileName: string; buffer: Buffer }> = []
   downloads: Array<{ messageId: string; attachment: IncomingAttachment; destination: string; content: string }> = []
   connectionState() { return this.state }
   async replyText(messageId: string, text: string) { this.replies.push({ messageId, text }) }
@@ -134,6 +135,9 @@ class RichMessaging {
   }
   async sendFile(messageId: string, content: Buffer, fileName: string) {
     this.files.push({ messageId, fileName, buffer: content })
+  }
+  async sendImage(messageId: string, content: Buffer, fileName: string) {
+    this.images.push({ messageId, fileName, buffer: content })
   }
   async downloadMedia(messageId: string, attachment: IncomingAttachment, destination: string) {
     const content = `downloaded:${attachment.fileKey}`
@@ -1045,7 +1049,8 @@ describe('SessionRouter M2 streaming and media', () => {
     await router.handleMessage(message('om_files', '请生成报告'))
     await router.whenIdle('chat-1')
 
-    expect(messaging.files.map(file => file.fileName)).toEqual(['report.md', 'diagram.png'])
+    expect(messaging.files.map(file => file.fileName)).toEqual(['report.md'])
+    expect(messaging.images.map(file => file.fileName)).toEqual(['diagram.png'])
     expect(messaging.files[0]!.buffer.toString()).toBe('# report content')
     expect(JSON.stringify(messaging.patches.at(-1)?.card ?? {})).toContain('已完成报告')
   })
@@ -1070,5 +1075,34 @@ describe('SessionRouter M2 streaming and media', () => {
     await router.handleMessage(message('om_files_off', '写一个文件'))
     await router.whenIdle('chat-1')
     expect(messaging.files).toHaveLength(0)
+  })
+
+  it('sends an existing local image referenced in the final answer as an image message', async () => {
+    const { router, runtime, messaging } = setup()
+    const imagePath = join(root, 'existing-shot.png')
+    await writeFile(imagePath, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    runtime.promptHandler = () => ({
+      kind: 'completed', text: `随机抽到这张：\n\n![随机图片](<${imagePath}>)`,
+    })
+
+    await router.handleMessage(message('om_img_ref', '随机发一张图片'))
+    await router.whenIdle('chat-1')
+
+    expect(messaging.images.map(file => file.fileName)).toEqual(['existing-shot.png'])
+    expect(messaging.files).toHaveLength(0)
+    const finalCard = JSON.stringify(messaging.patches.at(-1)?.card ?? {})
+    expect(finalCard).toContain('随机图片')
+    expect(finalCard).not.toContain('![')
+  })
+
+  it('falls back to a plain text reply when the final streaming card patch fails', async () => {
+    const { router, runtime, messaging } = setup()
+    runtime.promptHandler = () => ({ kind: 'completed', text: 'final answer that must not be lost' })
+    messaging.patchCard = async () => { throw new Error('Feishu card patch failed: invalid image keys') }
+
+    await router.handleMessage(message('om_card_fail', '回答我'))
+    await router.whenIdle('chat-1')
+
+    expect(messaging.replies.some(reply => reply.text === 'final answer that must not be lost')).toBe(true)
   })
 })

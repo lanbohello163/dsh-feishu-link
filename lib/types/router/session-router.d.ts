@@ -196,6 +196,8 @@ export declare class SessionRouter {
     private comparableDefaultCwd;
     private findWorkspace;
     private createBoundAgent;
+    /** Candidate files to auto-send: tool-written files plus local artifacts referenced in the answer. */
+    private collectProducedCandidates;
     /**
      * Auto-send shareable files the Agent produced during this turn (docs,
      * images, archives). Source-code edits are filtered out; limits keep a

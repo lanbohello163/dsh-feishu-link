@@ -45,6 +45,8 @@ describe('validateConfigPatch', () => {
 describe('registerConfigRpc', () => {
   function setup() {
     let handler: ((method: string, payload: unknown, signal?: AbortSignal, peer?: any) => any) | undefined
+    let pollState: any = { state: 'pending' }
+    const saves: any[] = []
     const scope: any = {
       connection: { rpc: { handle: (channel: string, h: typeof handler) => { expect(channel).toBe(CONFIG_RPC_CHANNEL); handler = h; return async () => {} } } },
       effect: (fn: () => unknown) => { fn() },
@@ -66,12 +68,21 @@ describe('registerConfigRpc', () => {
     const calls: string[] = []
     registerConfigRpc(ctx, {
       snapshot: () => { calls.push('snapshot'); return snapshot },
-      save: async () => { calls.push('save') },
+      save: async (patch) => { calls.push('save'); saves.push(patch) },
       generatePairingCode: () => ({ code: '123456', expiresAt: 2, remainingMs: 1 }),
       listPairedUsers: async () => [],
       unpairUser: async (openId) => { calls.push(`unpair:${openId}`) },
+      registrationBegin: async () => ({
+        userCode: 'WZSD-CHQZ',
+        verificationUrl: 'https://open.feishu.cn/page/launcher?user_code=WZSD-CHQZ',
+        qrDataUrl: 'data:image/png;base64,AAAA',
+        expiresAt: 1_700_000_000_000,
+        intervalMs: 5_000,
+      }),
+      registrationPoll: async () => pollState,
+      registrationCancel: () => { calls.push('registration.cancel') },
     })
-    return { handler: handler!, injected, scope, calls }
+    return { handler: handler!, injected, scope, calls, saves, setPollState: (next: any) => { pollState = next } }
   }
 
   it('waits for connection, webServer and configEditor before handling owner-only methods', async () => {
@@ -84,5 +95,36 @@ describe('registerConfigRpc', () => {
     await expect(handler('pairing.generate', null, undefined, { principal: { kind: 'owner' } })).resolves.toMatchObject({ ok: true, value: { code: '123456' } })
     await expect(handler('pairing.unpair', { openId: 'ou_x' }, undefined, { principal: { kind: 'owner' } })).resolves.toMatchObject({ ok: true })
     await expect(handler('unknown', null, undefined, { principal: { kind: 'owner' } })).resolves.toMatchObject({ ok: false })
+  })
+
+  it('starts, polls and completes the QR app-registration flow without exposing the secret', async () => {
+    const { handler, calls, saves, setPollState } = setup()
+    const peer = { principal: { kind: 'owner' } }
+
+    await expect(handler('registration.begin', null, undefined, peer)).resolves.toEqual({
+      ok: true,
+      value: {
+        state: 'pending',
+        userCode: 'WZSD-CHQZ',
+        verificationUrl: 'https://open.feishu.cn/page/launcher?user_code=WZSD-CHQZ',
+        qrDataUrl: 'data:image/png;base64,AAAA',
+        expiresAt: 1_700_000_000_000,
+        intervalMs: 5_000,
+      },
+    })
+    await expect(handler('registration.status', null, undefined, peer)).resolves.toEqual({ ok: true, value: { state: 'pending' } })
+    expect(saves).toHaveLength(0)
+
+    setPollState({ state: 'ok', appId: 'cli_new_app', appSecret: 'top-secret-value' })
+    const saved = await handler('registration.status', null, undefined, peer)
+    expect(saved).toEqual({ ok: true, value: { state: 'saved', appId: 'cli_new_app' } })
+    expect(JSON.stringify(saved)).not.toContain('top-secret-value')
+    expect(saves).toEqual([{ appId: 'cli_new_app', appSecret: 'top-secret-value' }])
+    expect(calls).toContain('registration.cancel')
+
+    setPollState({ state: 'denied' })
+    await expect(handler('registration.status', null, undefined, peer)).resolves.toEqual({ ok: true, value: { state: 'denied' } })
+    await expect(handler('registration.cancel', null, undefined, peer)).resolves.toEqual({ ok: true, value: null })
+    await expect(handler('registration.begin', null, undefined, { principal: { kind: 'anonymous' } })).resolves.toMatchObject({ ok: false })
   })
 })

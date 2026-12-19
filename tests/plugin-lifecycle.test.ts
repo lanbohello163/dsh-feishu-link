@@ -195,6 +195,26 @@ describe('plugin entry and lifecycle', () => {
     expect(factory.calls.restarts).toBe(restarts)
   })
 
+  it('restarts a connection that stays in the starting state past the timeout', async () => {
+    const env = createContext()
+    const factory = createFakeTransportFactory()
+    const config = Config({ appId: 'cli_test', appSecret: 'secret', allowUsers: ['ou_owner'] })
+    await apply(env.ctx as never, config, {
+      createTransport: factory.createTransport,
+      env: {},
+      credentialsWaitMs: 0,
+      connectionWatchIntervalMs: 5,
+      connectionStartingTimeoutMs: 20,
+    })
+    await new Promise(resolve => setImmediate(resolve))
+    expect(factory.state.value).toBe('connected')
+
+    factory.state.value = 'starting'
+    await waitFor(() => factory.calls.restarts >= 1)
+    expect(factory.state.value).toBe('connected')
+    await env.disposers[0]!()
+  })
+
   it('opens storage, creates the transport with the resolved secret, starts it, and registers cleanup', async () => {
     const env = createContext()
     const factory = createFakeTransportFactory()

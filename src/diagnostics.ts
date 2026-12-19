@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module'
-import { readFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -22,9 +22,11 @@ export class RecentLogBuffer {
     private readonly now: () => number = Date.now,
   ) {}
 
-  push(level: DiagnosticLogLevel, message: string): void {
-    this.items.push({ at: this.now(), level, message: message.slice(0, 2_000) })
+  push(level: DiagnosticLogLevel, message: string): DiagnosticLogEntry {
+    const entry: DiagnosticLogEntry = { at: this.now(), level, message: message.slice(0, 2_000) }
+    this.items.push(entry)
     if (this.items.length > this.limit) this.items.splice(0, this.items.length - this.limit)
+    return entry
   }
 
   list(): readonly DiagnosticLogEntry[] {
@@ -33,11 +35,58 @@ export class RecentLogBuffer {
 }
 
 /** Wrap a (already redacting) logger and remember what it logged. */
-export function captureLogger(logger: LoggerLike, buffer: RecentLogBuffer): LoggerLike {
+export function captureLogger(
+  logger: LoggerLike,
+  buffer: RecentLogBuffer,
+  sink?: (entry: DiagnosticLogEntry) => void,
+): LoggerLike {
+  const record = (level: DiagnosticLogLevel, message: string): void => {
+    const entry = buffer.push(level, message)
+    try { sink?.(entry) } catch { /* a diagnostic sink must never break the bridge */ }
+    logger[level](message)
+  }
   return {
-    info: message => { buffer.push('info', message); logger.info(message) },
-    warn: message => { buffer.push('warn', message); logger.warn(message) },
-    error: message => { buffer.push('error', message); logger.error(message) },
+    info: message => record('info', message),
+    warn: message => record('warn', message),
+    error: message => record('error', message),
+  }
+}
+
+/** `~/.dsh/dsh-feishu-link.log` (honors DSH_HOME). */
+export function defaultLogFilePath(): string {
+  const home = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')
+  return join(home, 'dsh-feishu-link.log')
+}
+
+const DEFAULT_MAX_LOG_BYTES = 1_048_576
+
+/**
+ * Append redacted plugin log lines to a bounded local file. Rotates to a
+ * single `.1` backup when the file would exceed maxBytes, so logs survive
+ * restarts without growing without bound. Never throws.
+ */
+export class RotatingLogFile {
+  private readonly path: string
+  private readonly maxBytes: number
+
+  constructor(path: string = defaultLogFilePath(), maxBytes: number = DEFAULT_MAX_LOG_BYTES) {
+    this.path = path
+    this.maxBytes = maxBytes
+  }
+
+  append(entry: DiagnosticLogEntry): void {
+    const line = `${new Date(entry.at).toISOString()} [${entry.level}] ${entry.message}\n`
+    try {
+      mkdirSync(dirname(this.path), { recursive: true })
+      try {
+        if (statSync(this.path).size + Buffer.byteLength(line) > this.maxBytes) {
+          const backup = `${this.path}.1`
+          try { unlinkSync(backup) } catch { /* no previous backup */ }
+          renameSync(this.path, backup)
+        }
+      } catch { /* file does not exist yet */ }
+      appendFileSync(this.path, line, 'utf8')
+    } catch { /* logging must never break the bridge */ }
   }
 }
 

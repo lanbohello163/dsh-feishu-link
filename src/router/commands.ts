@@ -1,6 +1,6 @@
 export type ParsedCommand =
   | { name: 'new'; cwd?: string }
-  | { name: 'stop' }
+  | { name: 'stop'; all?: boolean }
   | { name: 'steer'; text: string }
   | { name: 'status' }
   | { name: 'diag' }
@@ -9,7 +9,7 @@ export type ParsedCommand =
   | { name: 'tasks' }
   | { name: 'task'; taskId: string }
   | { name: 'use'; sessionId: string }
-  | { name: 'model'; provider: string; model: string }
+  | { name: 'model'; provider?: string; model?: string }
   | { name: 'cwd'; cwd: string }
   | { name: 'help' }
   | { name: 'pair'; code: string }
@@ -45,9 +45,10 @@ export function parseCommand(input: string): ParseCommandResult {
     case 'new':
       return { kind: 'command', command: arg.length === 0 ? { name: 'new' } : { name: 'new', cwd: arg } }
     case 'stop':
-      return arg.length === 0
-        ? { kind: 'command', command: { name: 'stop' } }
-        : usage('/stop')
+      if (arg.length === 0) return { kind: 'command', command: { name: 'stop' } }
+      return arg.toLowerCase() === 'all'
+        ? { kind: 'command', command: { name: 'stop', all: true } }
+        : usage('/stop [all]')
     case 'status':
       return arg.length === 0
         ? { kind: 'command', command: { name: 'status' } }
@@ -118,8 +119,9 @@ export function parseCommand(input: string): ParseCommandResult {
         ? usage('/cwd <目录>')
         : { kind: 'command', command: { name: 'cwd', cwd: arg } }
     case 'model': {
+      if (arg.length === 0) return { kind: 'command', command: { name: 'model' } }
       const slash = arg.indexOf('/')
-      if (slash <= 0 || slash === arg.length - 1 || /\s/.test(arg)) return usage('/model <provider/model>')
+      if (slash <= 0 || slash === arg.length - 1 || /\s/.test(arg)) return usage('/model [provider/model]')
       return {
         kind: 'command',
         command: {

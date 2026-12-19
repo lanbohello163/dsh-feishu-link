@@ -11,6 +11,7 @@ import type {
   RoutedAgent,
   RoutedModelSelection,
   RunningWatch,
+  ModelOffer,
 } from '../router/session-router.js'
 import type { TaskTodoView, ToolCallView } from '../renderer/card-builder.js'
 import type { AgentSkillSummary, PromptOutcome, SessionSummary, WorkspaceSummary } from '../types.js'
@@ -1137,6 +1138,47 @@ export class DshAgentRuntime implements AgentRuntime {
     const raw = this.rawOf(agent)
     if (this.validateModel !== undefined) await this.validateModel({ provider, model })
     raw.model.select({ provider, model })
+  }
+
+  /** Routable models from DSH's modelController catalogue (provider-grouped). */
+  async listModels(): Promise<ModelOffer[]> {
+    const controller = this.serviceLookup?.('modelController') as {
+      catalog?: () => Promise<unknown>
+    } | undefined
+    if (typeof controller?.catalog !== 'function') return []
+    try {
+      const catalog = await controller.catalog()
+      const record = catalog !== null && typeof catalog === 'object' ? catalog as Record<string, unknown> : {}
+      const groups = Array.isArray(record.groups) ? record.groups : []
+      const offers: ModelOffer[] = []
+      const seen = new Set<string>()
+      for (const group of groups) {
+        if (group === null || typeof group !== 'object') continue
+        const groupRecord = group as Record<string, unknown>
+        const provider = typeof groupRecord.id === 'string' ? groupRecord.id : undefined
+        if (provider === undefined) continue
+        const providerName = typeof groupRecord.name === 'string' ? groupRecord.name : undefined
+        const models = Array.isArray(groupRecord.models) ? groupRecord.models : []
+        for (const model of models) {
+          if (model === null || typeof model !== 'object') continue
+          const modelRecord = model as Record<string, unknown>
+          const id = typeof modelRecord.id === 'string' ? modelRecord.id : undefined
+          if (id === undefined) continue
+          const key = `${provider}\u0000${id}`
+          if (seen.has(key)) continue
+          seen.add(key)
+          offers.push({
+            provider,
+            ...(providerName === undefined ? {} : { providerName }),
+            model: id,
+            ...(typeof modelRecord.name === 'string' && modelRecord.name.length > 0 ? { name: modelRecord.name } : {}),
+          })
+        }
+      }
+      return offers
+    } catch {
+      return []
+    }
   }
 
   async listSessions(): Promise<SessionSummary[]> {

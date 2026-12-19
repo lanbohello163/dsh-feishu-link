@@ -6,6 +6,7 @@ describe('parseCommand', () => {
     ['/new', { kind: 'command', command: { name: 'new' } }],
     ['/new   D:\\work space\\demo  ', { kind: 'command', command: { name: 'new', cwd: 'D:\\work space\\demo' } }],
     ['/stop', { kind: 'command', command: { name: 'stop' } }],
+    ['/stop all', { kind: 'command', command: { name: 'stop', all: true } }],
     ['/status', { kind: 'command', command: { name: 'status' } }],
     ['/diag', { kind: 'command', command: { name: 'diag' } }],
     ['/sessions', { kind: 'command', command: { name: 'sessions' } }],
@@ -19,6 +20,7 @@ describe('parseCommand', () => {
     ['/cwd C:\\Users\\me\\project', { kind: 'command', command: { name: 'cwd', cwd: 'C:\\Users\\me\\project' } }],
     ['/steer 请先写测试', { kind: 'command', command: { name: 'steer', text: '请先写测试' } }],
     ['/model deepseek/deepseek-chat', { kind: 'command', command: { name: 'model', provider: 'deepseek', model: 'deepseek-chat' } }],
+    ['/model', { kind: 'command', command: { name: 'model' } }],
     ['/model vendor/model/with-slash', { kind: 'command', command: { name: 'model', provider: 'vendor', model: 'model/with-slash' } }],
   ])('parses %s', (input, expected) => {
     expect(parseCommand(input)).toEqual(expected)
@@ -28,7 +30,7 @@ describe('parseCommand', () => {
     expect(parseCommand('  你好，看看 D:/work  ')).toEqual({ kind: 'text', text: '你好，看看 D:/work' })
   })
 
-  it.each(['/cwd', '/use', '/model', '/model onlyprovider', '/model /model', '/steer   ', '/task'])(
+  it.each(['/cwd', '/use', '/model onlyprovider', '/model /model', '/steer   ', '/task'])(
     'returns a usage error for malformed %s',
     (input) => {
       const parsed = parseCommand(input)

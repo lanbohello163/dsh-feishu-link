@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { mkdtemp, mkdir, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { SessionRouter, type AgentRuntime, type PromptObserver, type PromptProgress, type RoutedAgent, type RunningWatch } from '../src/router/session-router.js'
+import { SessionRouter, type AgentRuntime, type ModelOffer, type PromptObserver, type PromptProgress, type RoutedAgent, type RunningWatch } from '../src/router/session-router.js'
 import { WorkspacePolicy } from '../src/router/workspace-policy.js'
 import { TaskManager } from '../src/tasks/task-manager.js'
 import { FeishuTaskSync } from '../src/tasks/feishu-task-sync.js'
@@ -46,6 +46,8 @@ class FakeRuntime implements AgentRuntime {
   skillCalls: Array<{ sessionId?: string; cwd?: string }> = []
   teamEnabled = false
   teamCalls: Array<{ agentId: string; enabled: boolean }> = []
+  modelOffers: ModelOffer[] = []
+  selectedModels: Array<{ agentId: string; provider: string; model: string }> = []
   createCalls: Array<{ cwd: string; workspaceId?: string }> = []
   seed(): RoutedAgent {
     const agent: RoutedAgent = {
@@ -86,7 +88,10 @@ class FakeRuntime implements AgentRuntime {
   }
   async steer(agent: RoutedAgent, text: string): Promise<void> { this.steers.push({ agentId: agent.id, text }) }
   async cancel(agent: RoutedAgent): Promise<void> { this.cancelled.push(agent.id) }
-  async selectModel(): Promise<void> {}
+  async selectModel(agent: RoutedAgent, provider: string, model: string): Promise<void> {
+    this.selectedModels.push({ agentId: agent.id, provider, model })
+  }
+  async listModels(): Promise<ModelOffer[]> { return this.modelOffers }
   async listSessions() { return this.sessions }
   async listSkills(options: { sessionId?: string; cwd?: string } = {}) {
     this.skillCalls.push(options)
@@ -165,6 +170,7 @@ function setup(store = new Map<string, BindingRecord>(), extras: {
   allowedWorkspaces?: string[]
   welcomeStore?: { has(chatId: string): boolean; mark(chatId: string): Promise<void> | void }
   diagnostics?: DiagnosticsPort
+  streaming?: boolean
 } = {}) {
   const runtime = new FakeRuntime()
   const messaging = new RichMessaging()
@@ -176,7 +182,7 @@ function setup(store = new Map<string, BindingRecord>(), extras: {
     },
     workspacePolicy: new WorkspacePolicy({ defaultCwd: root, allowedWorkspaces: extras.allowedWorkspaces }),
     defaultCwd: root,
-    streaming: true,
+    streaming: extras.streaming ?? true,
     streamThrottleMs: 5,
     ...(extras.taskManager === undefined ? {} : { taskManager: extras.taskManager }),
     ...(extras.feishuTasks === undefined ? {} : { feishuTasks: extras.feishuTasks }),
@@ -282,7 +288,7 @@ describe('SessionRouter M2 streaming and media', () => {
   it('persists task status and sends a proactive summary card for long/finalized tasks', async () => {
     const taskStore = new MemoryTaskStore()
     const taskManager = new TaskManager({ store: taskStore, now: () => 1_000 })
-    const { router, runtime, messaging } = setup(new Map(), { taskManager, notifyThresholdMs: 0 })
+    const { router, runtime, messaging } = setup(new Map(), { taskManager, notifyThresholdMs: 0, streaming: false })
     runtime.promptHandler = () => ({ kind: 'completed', text: '长任务最终结果' })
 
     await router.handleMessage(message('om_tracked', '请处理这个长任务'))
@@ -298,6 +304,20 @@ describe('SessionRouter M2 streaming and media', () => {
     expect(notification).toContain('T-1000')
     expect(notification).toContain('任务完成')
     expect(notification).toContain('长任务最终结果')
+  })
+
+  it('does not send a second completion-notification card when the streaming card already shows the result', async () => {
+    const taskManager = new TaskManager({ store: new MemoryTaskStore(), now: () => 1_000 })
+    const { router, runtime, messaging } = setup(new Map(), { taskManager, notifyThresholdMs: 0 })
+    runtime.promptHandler = () => ({ kind: 'completed', text: '流式卡片里的最终结果' })
+
+    await router.handleMessage(message('om_stream_final', '请处理这个长任务'))
+    await router.whenIdle('chat-1')
+
+    expect(taskManager.get('T-1000')).toMatchObject({ status: 'done', summary: '流式卡片里的最终结果' })
+    expect(messaging.cards).toHaveLength(0)
+    expect(messaging.replyCards.length).toBeGreaterThan(0)
+    expect(JSON.stringify(messaging.patches.at(-1)?.card ?? {})).toContain('流式卡片里的最终结果')
   })
 
   it('handles /tasks and /task detail commands, including failed tasks', async () => {
@@ -938,5 +958,74 @@ describe('SessionRouter M2 streaming and media', () => {
     expect(reply).toContain('dsh-feishu-link 诊断')
     expect(reply).toContain('（尚未绑定会话）')
     expect(reply).toContain('未能写入本地报告文件')
+  })
+
+  it('rejects new ordinary messages when the per-chat queue is full', async () => {
+    const { router, runtime, messaging } = setup()
+    const gate = deferred<PromptOutcome>()
+    const started = deferred<void>()
+    runtime.promptHandler = async () => {
+      started.resolve()
+      return await gate.promise
+    }
+    await router.handleMessage(message('om_q0', 'first'))
+    await started.promise
+    for (let i = 1; i <= 20; i++) await router.handleMessage(message(`om_q${i}`, `queued ${i}`))
+    await router.handleMessage(message('om_q_overflow', 'one too many'))
+    expect(messaging.replies.some(r => r.messageId === 'om_q_overflow' && r.text.includes('排队已满'))).toBe(true)
+    gate.resolve({ kind: 'completed', text: 'ok' })
+    await router.whenIdle('chat-1')
+    expect(runtime.promptCalls).toHaveLength(21)
+  })
+
+  it('/stop all cancels the active turn, drops queued ordinary messages and lets later messages run', async () => {
+    const { router, runtime, messaging } = setup()
+    const gate = deferred<PromptOutcome>()
+    const started = deferred<void>()
+    runtime.promptHandler = async () => {
+      started.resolve()
+      return await gate.promise
+    }
+    await router.handleMessage(message('om_s0', 'running'))
+    await started.promise
+    await router.handleMessage(message('om_s1', 'queued one'))
+    await router.handleMessage(message('om_s2', 'queued two'))
+    await router.handleMessage(message('om_stopall', '/stop all'))
+    expect(messaging.replies.at(-1)?.text).toContain('已停止当前任务并清空排队中的消息')
+    expect(runtime.cancelled).toEqual(['session-1'])
+    gate.resolve({ kind: 'cancelled' })
+    await router.whenIdle('chat-1')
+    expect(runtime.promptCalls.map(call => call.text)).toEqual(['running'])
+    await router.handleMessage(message('om_status_after', '/status'))
+    expect(messaging.replies.at(-1)?.text).toContain('排队消息：0')
+
+    runtime.promptHandler = () => ({ kind: 'completed', text: 'after stop all' })
+    await router.handleMessage(message('om_s3', 'after'))
+    await router.whenIdle('chat-1')
+    expect(runtime.promptCalls.map(call => call.text)).toEqual(['running', 'after'])
+  })
+
+  it('/model without arguments shows a model picker card and handleModelPick switches the session model', async () => {
+    const store = new Map<string, BindingRecord>()
+    const { router, runtime, messaging } = setup(store)
+    const agent = runtime.seed()
+    store.set('chat-1', { sessionId: agent.id, workspaceId: 'ws_root', cwd: root, updatedAt: 1 })
+    runtime.modelOffers = [
+      { provider: 'ds', providerName: 'DeepSeek', model: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash' },
+      { provider: 'ds', model: 'deepseek-v4-pro' },
+    ]
+
+    await router.handleMessage(message('om_model_list', '/model'))
+    const serialized = JSON.stringify(messaging.replyCards.at(-1)!.card)
+    expect(serialized).toContain('DSH · 选择模型')
+    expect(serialized).toContain('ds/deepseek-v4-flash')
+    expect(serialized).toContain('DeepSeek V4 Flash')
+    expect(serialized).toContain('model:select')
+    expect(runtime.promptCalls).toHaveLength(0)
+
+    const result = await router.handleModelPick('chat-1', 'ds', 'deepseek-v4-flash')
+    expect(result.ok).toBe(true)
+    expect(result.message).toContain('ds/deepseek-v4-flash')
+    expect(runtime.selectedModels).toEqual([{ agentId: agent.id, provider: 'ds', model: 'deepseek-v4-flash' }])
   })
 })

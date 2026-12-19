@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type { AppRegistrationPoll, AppRegistrationStartInfo } from './connection/app-registration.js'
 
 export const CONFIG_RPC_CHANNEL = '/feishu-bridge-config'
 
@@ -22,6 +23,9 @@ export interface ConfigRpcSnapshot {
   feishuTaskMaxCompleted: number
   pairing?: { code: string; expiresAt: number; remainingMs: number }
   pairedUsers: Array<{ openId: string; chatId: string; pairedAt: number }>
+  pluginVersion?: string
+  logFile?: string
+  recentLogs?: Array<{ at: number; level: string; message: string }>
 }
 
 export interface ConfigRpcPatch {
@@ -47,6 +51,11 @@ export interface FeishuConfigRpcDeps {
   generatePairingCode(): Promise<{ code: string; expiresAt: number; remainingMs: number }> | { code: string; expiresAt: number; remainingMs: number }
   listPairedUsers(): Promise<Array<{ openId: string; chatId: string; pairedAt: number }>>
   unpairUser(openId: string): Promise<void>
+  /** Start the Feishu one-click app registration QR flow (optional for bootstrapping tests). */
+  registrationBegin?: () => Promise<AppRegistrationStartInfo>
+  /** Poll the registration flow; the RPC layer persists credentials on `ok`. */
+  registrationPoll?: () => Promise<AppRegistrationPoll>
+  registrationCancel?: () => void
 }
 
 type RpcResult = {
@@ -182,6 +191,25 @@ export function registerConfigRpc(ctx: Context, deps: FeishuConfigRpcDeps): void
             if (typeof record?.openId !== 'string' || record.openId.length === 0) return fail('feishu-bridge/bad-request', '缺少 openId')
             await deps.unpairUser(record.openId)
             return ok(await deps.listPairedUsers())
+          }
+          if (method === 'registration.begin') {
+            if (deps.registrationBegin === undefined) return fail('feishu-bridge/unavailable', '当前环境不支持扫码绑定')
+            const info = await deps.registrationBegin()
+            return ok({ state: 'pending', ...info })
+          }
+          if (method === 'registration.status') {
+            if (deps.registrationPoll === undefined) return fail('feishu-bridge/unavailable', '当前环境不支持扫码绑定')
+            const result = await deps.registrationPoll()
+            if (result.state === 'ok') {
+              await deps.save({ appId: result.appId, appSecret: result.appSecret })
+              deps.registrationCancel?.()
+              return ok({ state: 'saved', appId: result.appId })
+            }
+            return ok(result)
+          }
+          if (method === 'registration.cancel') {
+            deps.registrationCancel?.()
+            return ok(null)
           }
           return fail('feishu-bridge/unknown-method', `未知方法 ${method}`)
         } catch (error) {

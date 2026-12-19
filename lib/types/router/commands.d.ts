@@ -3,6 +3,7 @@ export type ParsedCommand = {
     cwd?: string;
 } | {
     name: 'stop';
+    all?: boolean;
 } | {
     name: 'steer';
     text: string;
@@ -25,8 +26,8 @@ export type ParsedCommand = {
     sessionId: string;
 } | {
     name: 'model';
-    provider: string;
-    model: string;
+    provider?: string;
+    model?: string;
 } | {
     name: 'cwd';
     cwd: string;

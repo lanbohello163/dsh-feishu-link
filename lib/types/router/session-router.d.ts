@@ -12,6 +12,13 @@ export interface RoutedModelSelection {
     provider: string;
     model: string;
 }
+/** One routable model advertised by DSH's model catalogue. */
+export interface ModelOffer {
+    provider: string;
+    providerName?: string;
+    model: string;
+    name?: string;
+}
 /** Minimal Agent surface the router needs; the DSH adapter supplies the real Agent. */
 export interface RoutedAgent {
     readonly id: string;
@@ -54,6 +61,8 @@ export interface AgentRuntime {
     steer(agent: RoutedAgent, text: string, context: PromptContext): Promise<void>;
     cancel(agent: RoutedAgent): Promise<void>;
     selectModel(agent: RoutedAgent, provider: string, model: string): Promise<void>;
+    /** Routable models for the `/model` picker; absent when the host has no catalogue. */
+    listModels?(): Promise<ModelOffer[]>;
     listSessions(): Promise<SessionSummary[]>;
     listWorkspaces?(): Promise<WorkspaceSummary[]>;
     ensureWorkspace?(cwd: string, title?: string): Promise<WorkspaceSummary | undefined>;
@@ -187,11 +196,19 @@ export declare class SessionRouter {
     private handleCommand;
     private busy;
     private handleStop;
+    /** `/stop all`: cancel the active/watched turn AND drop queued ordinary messages. */
+    private handleStopAll;
     private handleSteer;
     private handleNew;
     private handleCwd;
     private handleUse;
     private handleModel;
+    private handleModelList;
+    /** Model picker card callback. Never throws. */
+    handleModelPick(chatId: string, provider: string, model: string): Promise<{
+        ok: boolean;
+        message: string;
+    }>;
     private handleStatus;
     private handleDiag;
     private visibleWorkspaces;

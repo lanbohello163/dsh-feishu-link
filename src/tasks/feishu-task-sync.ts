@@ -175,6 +175,7 @@ export class FeishuTaskSync {
       error === undefined ? undefined : `错误：${truncate(error, 1_000)}`,
     ].filter((line): line is string => line !== undefined)
     let updated = true
+    let permanent = false
     try {
       await this.api.updateTask(record.feishuTaskGuid, {
         ...(completedAt === undefined ? {} : { completedAt }),
@@ -188,7 +189,12 @@ export class FeishuTaskSync {
       })
     } catch (error) {
       updated = false
+      permanent = isPermanentTaskSyncError(error)
       this.logger.warn(`feishu-bridge: Feishu task update failed: ${errorMessage(error)}`)
+    }
+    if (permanent) {
+      await this.giveUp(taskId, record)
+      return
     }
     const commentLines = status === 'done'
       ? [
@@ -203,7 +209,11 @@ export class FeishuTaskSync {
       record.feishuTaskGuid,
       commentLines.filter((line): line is string => line !== undefined).join('\n'),
     )
-    if (updated && commented) {
+    if (commented === 'permanent') {
+      await this.giveUp(taskId, record)
+      return
+    }
+    if (updated && commented === 'ok') {
       const latest = this.store.get(taskId) ?? record
       await this.store.put(taskId, { ...latest, feishuTaskClosedAt: this.now() })
     }
@@ -322,14 +332,20 @@ export class FeishuTaskSync {
     }
   }
 
-  private async comment(guid: string, content: string): Promise<boolean> {
-    if (this.api.addComment === undefined) return true
+  private async giveUp(taskId: string, record: TaskRecord): Promise<void> {
+    const latest = this.store.get(taskId) ?? record
+    await this.store.put(taskId, { ...latest, feishuTaskClosedAt: this.now() })
+    this.logger.info(`feishu-bridge: Feishu task ${taskId} is no longer accessible; stopping completion retries`)
+  }
+
+  private async comment(guid: string, content: string): Promise<'ok' | 'permanent' | 'failed'> {
+    if (this.api.addComment === undefined) return 'ok'
     try {
       await this.api.addComment(guid, content)
-      return true
+      return 'ok'
     } catch (error) {
       this.logger.warn(`feishu-bridge: Feishu task comment failed: ${errorMessage(error)}`)
-      return false
+      return isPermanentTaskSyncError(error) ? 'permanent' : 'failed'
     }
   }
 }
@@ -358,6 +374,29 @@ function errorCode(error: unknown): number | undefined {
   }
   const match = /\(code (\d+)\)/.exec(errorMessage(error))
   return match === null ? undefined : Number(match[1])
+}
+
+/** HTTP-like failure statuses from SDK/axios errors (`status code 404`, response.status, etc.). */
+function taskSyncHttpStatus(error: unknown): number | undefined {
+  if (typeof error === 'object' && error !== null) {
+    const record = error as { response?: { status?: unknown }; status?: unknown }
+    const responseStatus = record.response?.status
+    if (typeof responseStatus === 'number') return responseStatus
+    if (typeof responseStatus === 'string' && /^\d{3}$/.test(responseStatus)) return Number(responseStatus)
+    if (typeof record.status === 'number') return record.status
+  }
+  const match = /(?:status code|HTTP)\s+(\d{3})/i.exec(errorMessage(error)) ?? /\(code (\d+)\)/.exec(errorMessage(error))
+  return match === null ? errorCode(error) : Number(match[1])
+}
+
+/**
+ * A deleted/inaccessible Feishu task should not be retried on every plugin
+ * start forever. 400/403/404/410/422 mean the remote object or request is
+ * permanently unusable; 5xx and network failures stay retryable.
+ */
+function isPermanentTaskSyncError(error: unknown): boolean {
+  const status = taskSyncHttpStatus(error)
+  return status === 400 || status === 403 || status === 404 || status === 410 || status === 422
 }
 
 export type { TaskRecord }

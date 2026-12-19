@@ -64,6 +64,8 @@ export interface ApplyDependencies {
     credentialsWaitMs?: number;
     /** Watchdog interval for restarting a terminally failed Feishu WebSocket. Default 30s; 0 disables. */
     connectionWatchIntervalMs?: number;
+    /** How long the connection may stay `starting` before the watchdog restarts it. Default 60s. */
+    connectionStartingTimeoutMs?: number;
 }
 /**
  * Cordis Host entry. Missing credentials keep the plugin loaded and idle so

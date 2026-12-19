@@ -30,8 +30,29 @@
 - 暴露 Cordis 服务 `ctx.feishuBridge.sendMessage(targetChatId, content)`，供其它插件或定时任务主动推送飞书文本消息。
 - 卡片更新遇到飞书 429/限流时按 500ms → 1s → 2s 指数退避重试；WebSocket 重连/恢复状态继续写日志。
 - 启动自愈：DSH 启动/升级时若凭据服务尚未就绪，插件会等待并重新读取 AppSecret，不再直接进入空转；连接进入失败终态（`failed`）时，看门狗按退避间隔自动重建 WebSocket 客户端（保留同一插件实例），手动重载才恢复的情况由此避免。
+- 本地滚动日志：`~/.dsh/dsh-feishu-link.log`（超过 1 MB 轮转到 `.1`）；设置页「健康与诊断」展示插件版本、日志路径与最近 8 条告警。`/diag` 报告另存为 `~/.dsh/dsh-feishu-link-diag.json`。
+- 入站 `event_id` / `message_id` 去重持久化到 `deliveries` 表（`dedupe:` 前缀），DSH 重启后 10 分钟 TTL 内仍会屏蔽重复投递。
+- 每聊天最多排队 20 条未开始消息，超出会提示排队已满；`/stop all` 停止当前任务并丢弃尚未开始的排队消息。流式卡片已在原聊天展示最终结果时，不再额外发送一张「任务完成」通知卡。
+- `/model` 不带参数显示模型选择卡片（来自 DSH `modelController` 的可路由模型目录），点按钮直接切换；带 `provider/model` 参数仍可直接切换。
+- 看门狗也会重启卡在 `starting` 超过 60 秒的连接；Feishu 任务同步遇到 404/403 等永久错误会标记结束、不再每次启动重试；`/help` 增加了事件说明与上手示例。
+- **扫码绑定（默认）**：设置页「连接飞书」默认用飞书扫码创建/绑定应用，凭证自动保存并重载；「手动配置 AppID / AppSecret」模式保留，供已有自建应用使用。
 
-## 一、创建飞书应用
+## 一、连接飞书
+
+### 扫码绑定（推荐，默认体验）
+
+DSH 设置页的 `dsh-feishu-link` 配置里，**「连接飞书」默认选中「扫码绑定（推荐）」**，不需要手动创建应用或填写 App ID / App Secret：
+
+1. 在 DSH Desktop 打开**插件**页面 → `dsh-feishu-link` 配置 →「连接飞书」→ 点击**生成绑定二维码**。
+2. 用飞书 App「扫一扫」扫描二维码（也可以复制页面上的验证链接到浏览器打开），按飞书页面提示确认创建/绑定应用。
+3. 插件每 2 秒向飞书确认一次结果；成功后会自动保存 App ID 与 App Secret（密钥保存在 DSH 本地凭据存储，配置文件只保存引用名），插件自动重载并建立长连接。
+4. 状态徽标变成「已连接」后，在配置页「配对绑定」生成 6 位配对码，再在飞书新机器人的单聊里发送 `/pair 六位码` 完成绑定。
+
+> 扫码绑定调用飞书开放平台的「一键创建个人智能体应用」设备流程（与 `lark-cli config init --new` 相同）。如果创建出的应用没有自带本插件的全部权限/事件（例如卡片按钮无响应或无法置顶），请按下面手动配置中的权限与事件清单在开放平台补全，并创建版本发布。
+
+### 手动配置模式（已有自建应用）
+
+如果你已经有企业自建应用，或希望完全手动控制应用配置，按以下步骤操作。
 
 全程使用 [飞书开放平台（国内版）](https://open.feishu.cn/app)，不需要购买服务器、域名或配置内网穿透。
 
@@ -67,11 +88,9 @@
 
 先执行 `pnpm install && pnpm build`，再在 DSH Desktop 的**插件**页面选择**添加插件**，指向本项目目录（本地链接安装）；构建后的包入口为 `lib/index.js`。DSH Desktop 负责管理 desktop profile，本机不能直接用普通命令行修改该 profile。
 
-> 从 0.1.2 或更早版本升级：插件的 bundle 行 id 已从 `feishu-bridge` 改为 `dsh-feishu-link`。如果当前 profile 的 `cordis.patch.yml` 里还保存着旧的 `id: feishu-bridge` 条目（并包含 appId 等配置），请把它的 `id:` 改成 `dsh-feishu-link`（保留下面的 `config`），否则旧条目会和新条目同时存在。
-
 ## 三、配置
 
-建议把 App Secret 放进环境变量，不要把明文密钥写入配置文件：
+扫码绑定会自动写入 `appId`，并把 App Secret 存入 DSH 本地凭据存储；如果用手动配置模式，建议把 App Secret 放进环境变量，不要把明文密钥写入配置文件：
 
 ```powershell
 $env:FEISHU_APP_SECRET = "你的 App Secret"
@@ -93,6 +112,10 @@ $env:FEISHU_APP_SECRET = "你的 App Secret"
 
 ### 首次获取 `open_id`
 
+更简单的方式：在配置页「配对绑定（/pair）」生成 6 位配对码，然后在飞书单聊里给机器人发送 `/pair 六位码`，配对成功后自动加入访问名单，无需手动查找 `open_id`。
+
+也可以用下面的静态白名单方式：
+
 1. 先保持 `allowUsers: []`，启动 DSH，确认日志出现长连接已建立。
 2. 在飞书单聊里给机器人发一条消息。插件会拒绝并记录日志，例如：
    `feishu-bridge: denied sender open_id=ou_xxxxxxxx; add it to allowUsers to permit access`
@@ -107,7 +130,7 @@ $env:FEISHU_APP_SECRET = "你的 App Secret"
 | 指令 | 作用 |
 |---|---|
 | `/new [目录]` | 新建空白会话，可选指定允许目录 |
-| `/stop` | 中断桥接当前活动回合；若桥接消息仍在排队，则只撤回该消息；保留 DSH 其它排队输入 |
+| `/stop [all]` | 中断桥接当前活动回合；若桥接消息仍在排队，则只撤回该消息；保留 DSH 其它排队输入。加 `all` 时同时丢弃本聊天尚未开始的排队消息 |
 | `/steer <内容>` | 任务运行中追加引导，下一边界生效 |
 | `/status` | 查看连接状态、当前 Session、工作目录、模型、运行状态与队列深度 |
 | `/diag` | 生成诊断摘要并写入 `~/.dsh/dsh-feishu-link-diag.json`，供桌面端 DSH 排查 |
@@ -116,7 +139,7 @@ $env:FEISHU_APP_SECRET = "你的 App Secret"
 | `/tasks` | 列出最近 10 个已跟踪任务及状态、耗时和摘要 |
 | `/task <taskId>` | 查看指定任务的会话、请求、耗时、摘要或错误详情 |
 | `/use <sessionId>` | 直接绑定已有冷/热会话及其项目；该会话工作目录必须在允许范围内 |
-| `/model <provider/model>` | 先通过已安装的 DSH LLM 服务校验模型路由，再切换当前会话模型 |
+| `/model [provider/model]` | 不带参数显示模型选择卡片；带参数时先校验模型路由，再切换当前会话模型 |
 | `/cwd <目录>` | 校验允许目录后，切换工作目录并新建会话 |
 | `/help` | 显示指令帮助 |
 

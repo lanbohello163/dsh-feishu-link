@@ -14,6 +14,7 @@ import type { PairingService } from '../gateway/pairing.js'
 import type { FeishuTaskSync } from '../tasks/feishu-task-sync.js'
 import type { PendingQuestionPort } from '../questions/question-broker.js'
 import type { DiagnosticsPort } from '../diagnostics.js'
+import type { DedupeCache } from '../gateway/dedupe.js'
 
 export interface CreateBridgeOptions {
   config: Config
@@ -31,6 +32,8 @@ export interface CreateBridgeOptions {
   questions?: PendingQuestionPort
   welcomeStore?: WelcomeStore
   diagnostics?: DiagnosticsPort
+  /** Shared in-memory dedupe cache (optionally persisted by the caller). */
+  dedupe?: DedupeCache
 }
 
 export interface Bridge {
@@ -71,6 +74,7 @@ export function createBridge(options: CreateBridgeOptions): Bridge {
       isPairingActive: () => options.pairing!.isActive(),
     }),
     ...(options.logger === undefined ? {} : { logger: options.logger }),
+    ...(options.dedupe === undefined ? {} : { dedupe: options.dedupe }),
     onMessage: message => router.handleMessage(message),
   })
   return { gateway, router, workspacePolicy }

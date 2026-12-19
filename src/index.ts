@@ -17,6 +17,8 @@ import {
 } from './connection/feishu-transport.js'
 import type { Config as BridgeConfig } from './config.js'
 import { AccessControl } from './gateway/access-control.js'
+import { createPersistentDedupe, type DedupeTableLike } from './gateway/persistent-dedupe.js'
+import { FeishuAppRegistrationFlow } from './connection/app-registration.js'
 import { ConsoleManager } from './console/console-manager.js'
 import { DomainPairingStore } from './store/domain.js'
 import { PairingService } from './gateway/pairing.js'
@@ -35,10 +37,12 @@ import { UserQuestionBroker, type UserQuestionRequestLike } from './questions/qu
 import type { ConnectionState, IncomingAttachment, LoggerLike } from './types.js'
 import {
   captureLogger,
+  defaultLogFilePath,
   diagnosticReportPath,
   readDshVersion,
   readPluginVersion,
   RecentLogBuffer,
+  RotatingLogFile,
   type DiagnosticsPort,
 } from './diagnostics.js'
 
@@ -106,6 +110,8 @@ export interface ApplyDependencies {
   credentialsWaitMs?: number
   /** Watchdog interval for restarting a terminally failed Feishu WebSocket. Default 30s; 0 disables. */
   connectionWatchIntervalMs?: number
+  /** How long the connection may stay `starting` before the watchdog restarts it. Default 60s. */
+  connectionStartingTimeoutMs?: number
 }
 
 function optionalService(ctx: Context, serviceName: string): unknown {
@@ -208,7 +214,9 @@ export async function apply(
   const hostLogger = ctx.logger as unknown as LoggerLike
   const safeLogger = createSafeLogger(hostLogger, [config.appSecret, appSecret])
   const recentLogs = new RecentLogBuffer(80, deps.now)
-  const logger = captureLogger(safeLogger, recentLogs)
+  const logFile = new RotatingLogFile()
+  const logger = captureLogger(safeLogger, recentLogs, entry => logFile.append(entry))
+  const appRegistration = new FeishuAppRegistrationFlow({ logger })
 
   let transport: FeishuTransportAdapter | undefined
   let router: ReturnType<typeof createBridge>['router'] | undefined
@@ -226,6 +234,11 @@ export async function apply(
   const snapshotConfig = async (): Promise<ConfigRpcSnapshot> => {
     const secretInfo = await describeSecret(ctx, config, env)
     const currentPairing = pairing?.describeCurrent()
+    const pluginVersion = readPluginVersion()
+    const warnings = recentLogs.list()
+      .filter(entry => entry.level !== 'info')
+      .slice(-8)
+      .map(entry => ({ at: entry.at, level: entry.level, message: entry.message }))
     return {
       appId,
       appSecretEnv: config.appSecretEnv,
@@ -247,6 +260,9 @@ export async function apply(
         && typeof (optionalService(ctx, 'configEditor') as { edit?: unknown } | undefined)?.edit === 'function',
       ...(currentPairing === undefined ? {} : { pairing: currentPairing }),
       pairedUsers: pairing === undefined ? [] : await pairing.listPaired(),
+      ...(pluginVersion === undefined ? {} : { pluginVersion }),
+      logFile: defaultLogFilePath(),
+      recentLogs: warnings,
     }
   }
 
@@ -298,6 +314,9 @@ export async function apply(
     },
     listPairedUsers: async () => pairing === undefined ? [] : await pairing.listPaired(),
     unpairUser: async (openId) => { if (pairing !== undefined) await pairing.unpair(openId) },
+    registrationBegin: () => appRegistration.begin(),
+    registrationPoll: () => appRegistration.poll(),
+    registrationCancel: () => appRegistration.cancel(),
   })
 
   if (appId.length === 0) {
@@ -315,6 +334,10 @@ export async function apply(
   }
 
   const domain = await ctx.storageDomain.open(feishuDomainSpec)
+  const dedupe = createPersistentDedupe(
+    domain.table('deliveries') as unknown as DedupeTableLike,
+    deps.now ?? Date.now,
+  )
   const store = new DomainBindingStore(domain)
   const taskStore = new DomainTaskStore(domain)
   const taskManager = new TaskManager({
@@ -328,6 +351,7 @@ export async function apply(
   const cleanup = async (): Promise<void> => {
     if (closed) return
     closed = true
+    appRegistration.cancel()
     if (connectionWatchdog !== undefined) {
       clearInterval(connectionWatchdog)
       connectionWatchdog = undefined
@@ -508,6 +532,7 @@ export async function apply(
         mark: async chatId => { await welcomeDeliveries.mark(`welcome:${chatId}`) },
       },
       diagnostics: diagnosticsPort,
+      dedupe,
       ...(deps.now === undefined ? {} : { now: deps.now }),
     })
     gateway = bridge.gateway
@@ -589,6 +614,13 @@ export async function apply(
           await activeTransport.sendTextToChat(parsed.chatId, result.message)
         }).catch((error: unknown) => {
           logger.warn(`feishu-bridge: skill use card action failed: ${messageOf(error)}`)
+        })
+      } else if (parsed.value.action === 'model:select'
+        && typeof parsed.value.provider === 'string' && typeof parsed.value.model === 'string') {
+        void router!.handleModelPick(parsed.chatId, parsed.value.provider, parsed.value.model).then(async (result) => {
+          await activeTransport.sendTextToChat(parsed.chatId, result.message)
+        }).catch((error: unknown) => {
+          logger.warn(`feishu-bridge: model select action failed: ${messageOf(error)}`)
         })
       } else if (parsed.value.action.startsWith('question:')) {
         void questionBroker!.handleAction(parsed.chatId, parsed.value).catch((error: unknown) => {
@@ -676,26 +708,36 @@ export async function apply(
     // terminal failure case (onError after retries stop / a rejected start)
     // which would otherwise leave the plugin loaded but offline until reload.
     const watchIntervalMs = deps.connectionWatchIntervalMs ?? 30_000
+    const startingTimeoutMs = deps.connectionStartingTimeoutMs ?? 60_000
     const restartTransport = activeTransport.restart?.bind(activeTransport)
     if (watchIntervalMs > 0 && restartTransport !== undefined) {
       let attempts = 0
       let nextAttemptAt = 0
       let restarting = false
+      let startingSince: number | undefined
       connectionWatchdog = setInterval(() => {
         if (closed || restarting) return
+        const now = Date.now()
         const state = activeTransport.connectionState()
         if (state === 'connected') {
           attempts = 0
           nextAttemptAt = 0
+          startingSince = undefined
           return
         }
-        if (state !== 'failed') return
-        const now = Date.now()
+        if (state === 'starting') {
+          startingSince ??= now
+          if (now - startingSince < startingTimeoutMs) return
+        } else {
+          startingSince = undefined
+          if (state !== 'failed') return
+        }
         if (now < nextAttemptAt) return
         attempts += 1
         nextAttemptAt = now + Math.min(300_000, watchIntervalMs * 2 ** Math.min(attempts - 1, 4))
         restarting = true
-        logger.warn(`feishu-bridge: connection failed; restarting Feishu WebSocket (attempt ${attempts})`)
+        startingSince = undefined
+        logger.warn(`feishu-bridge: connection ${state === 'starting' ? 'stuck in starting' : 'failed'}; restarting Feishu WebSocket (attempt ${attempts})`)
         void restartTransport().catch((error: unknown) => {
           logger.error(`feishu-bridge: WebSocket restart failed: ${messageOf(error)}`)
         }).finally(() => {

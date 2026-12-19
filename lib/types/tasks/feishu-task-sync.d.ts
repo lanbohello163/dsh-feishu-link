@@ -115,6 +115,7 @@ export declare class FeishuTaskSync {
     attachUserTask(input: FeishuUserTaskAttachInput): Promise<void>;
     /** Keep at most maxCompleted completed synced tasks; delete older ones from Feishu. */
     pruneCompleted(): Promise<void>;
+    private giveUp;
     private comment;
 }
 export type { TaskRecord };

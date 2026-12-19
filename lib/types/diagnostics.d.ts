@@ -11,11 +11,24 @@ export declare class RecentLogBuffer {
     private readonly now;
     private readonly items;
     constructor(limit?: number, now?: () => number);
-    push(level: DiagnosticLogLevel, message: string): void;
+    push(level: DiagnosticLogLevel, message: string): DiagnosticLogEntry;
     list(): readonly DiagnosticLogEntry[];
 }
 /** Wrap a (already redacting) logger and remember what it logged. */
-export declare function captureLogger(logger: LoggerLike, buffer: RecentLogBuffer): LoggerLike;
+export declare function captureLogger(logger: LoggerLike, buffer: RecentLogBuffer, sink?: (entry: DiagnosticLogEntry) => void): LoggerLike;
+/** `~/.dsh/dsh-feishu-link.log` (honors DSH_HOME). */
+export declare function defaultLogFilePath(): string;
+/**
+ * Append redacted plugin log lines to a bounded local file. Rotates to a
+ * single `.1` backup when the file would exceed maxBytes, so logs survive
+ * restarts without growing without bound. Never throws.
+ */
+export declare class RotatingLogFile {
+    private readonly path;
+    private readonly maxBytes;
+    constructor(path?: string, maxBytes?: number);
+    append(entry: DiagnosticLogEntry): void;
+}
 export interface DiagnosticConnectionEvent {
     at: number;
     state: string;

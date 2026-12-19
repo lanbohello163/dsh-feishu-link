@@ -252,4 +252,53 @@ describe('FeishuTaskSync', () => {
     expect(store.get('T-2')?.feishuTaskClosedAt).toBeUndefined()
     expect(store.get('T-3')?.feishuTaskClosedAt).toBe(1_234)
   })
+
+  it('stops retrying a terminal task that Feishu reports as permanently gone, but retries transient failures', async () => {
+    const store = new MemoryTaskStore()
+    await store.put('T-gone', record('T-gone', { status: 'done', finishedAt: 2_000, feishuTaskGuid: 'g-gone' }))
+    await store.put('T-flaky', record('T-flaky', { status: 'done', finishedAt: 2_000, feishuTaskGuid: 'g-flaky' }))
+    const updates: string[] = []
+    const sync = new FeishuTaskSync({
+      store, enabled: true, mutationToolNames: ['bash'], now: () => 7_000,
+      api: {
+        createTask: async () => ({ guid: 'x' }),
+        updateTask: async (guid) => {
+          updates.push(guid)
+          if (guid === 'g-gone') throw new Error('Request failed with status code 404')
+          throw new Error('Request failed with status code 500')
+        },
+        deleteTask: async () => {},
+        addComment: async () => {},
+      },
+    })
+
+    await sync.reconcile()
+    expect(updates.sort()).toEqual(['g-flaky', 'g-gone'])
+    expect(store.get('T-gone')?.feishuTaskClosedAt).toBe(7_000)
+    expect(store.get('T-flaky')?.feishuTaskClosedAt).toBeUndefined()
+
+    await sync.reconcile()
+    expect(updates).toEqual(['g-flaky', 'g-gone', 'g-flaky'])
+    expect(store.get('T-flaky')?.feishuTaskClosedAt).toBeUndefined()
+  })
+
+  it('stops retrying when the completion comment is permanently rejected after a successful update', async () => {
+    const store = new MemoryTaskStore()
+    await store.put('T-1', record('T-1', { status: 'done', finishedAt: 2_000, feishuTaskGuid: 'g-1' }))
+    let comments = 0
+    const sync = new FeishuTaskSync({
+      store, enabled: true, mutationToolNames: ['bash'], now: () => 8_000,
+      api: {
+        createTask: async () => ({ guid: 'x' }),
+        updateTask: async () => {},
+        deleteTask: async () => {},
+        addComment: async () => { comments++; throw new Error('Request failed with status code 404') },
+      },
+    })
+    await sync.reconcile()
+    expect(comments).toBe(1)
+    expect(store.get('T-1')?.feishuTaskClosedAt).toBe(8_000)
+    await sync.reconcile()
+    expect(comments).toBe(1)
+  })
 })

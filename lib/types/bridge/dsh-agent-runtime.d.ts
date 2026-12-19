@@ -1,6 +1,6 @@
 import { type ContextFormed } from '@deepseek-ai/dsh-llm';
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval';
-import type { AgentRuntime, PromptContext, PromptObserver, RoutedAgent, RoutedModelSelection, RunningWatch } from '../router/session-router.js';
+import type { AgentRuntime, PromptContext, PromptObserver, RoutedAgent, RoutedModelSelection, RunningWatch, ModelOffer } from '../router/session-router.js';
 import type { AgentSkillSummary, PromptOutcome, SessionSummary, WorkspaceSummary } from '../types.js';
 declare module '@deepseek-ai/dsh-llm' {
     interface MessageSourceMap {
@@ -208,6 +208,8 @@ export declare class DshAgentRuntime implements AgentRuntime {
     steer(agent: RoutedAgent, text: string, context: PromptContext): Promise<void>;
     cancel(agent: RoutedAgent): Promise<void>;
     selectModel(agent: RoutedAgent, provider: string, model: string): Promise<void>;
+    /** Routable models from DSH's modelController catalogue (provider-grouped). */
+    listModels(): Promise<ModelOffer[]>;
     listSessions(): Promise<SessionSummary[]>;
     private rawOf;
 }

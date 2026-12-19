@@ -15,6 +15,30 @@ interface PairedUser {
   pairedAt: number
 }
 
+interface RegistrationInfo {
+  state: 'pending'
+  userCode: string
+  verificationUrl: string
+  qrDataUrl: string
+  expiresAt: number
+  intervalMs: number
+}
+
+type RegistrationStatus =
+  | { state: 'idle' }
+  | { state: 'pending' }
+  | { state: 'saved'; appId: string }
+  | { state: 'denied' }
+  | { state: 'expired' }
+  | { state: 'error'; message: string }
+
+interface RegistrationState {
+  info: RegistrationInfo
+  status: 'pending' | 'saved' | 'denied' | 'expired' | 'error'
+  message?: string
+  appId?: string
+}
+
 interface Snapshot {
   appId: string
   appSecretEnv: string
@@ -35,6 +59,9 @@ interface Snapshot {
   feishuTaskMaxCompleted: number
   pairing?: PairingInfo
   pairedUsers: PairedUser[]
+  pluginVersion?: string
+  logFile?: string
+  recentLogs?: Array<{ at: number; level: string; message: string }>
 }
 
 interface Draft {
@@ -84,6 +111,11 @@ function formatTime(timestamp: number): string {
   try { return new Date(timestamp).toLocaleString() } catch { return String(timestamp) }
 }
 
+function countdownText(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000))
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
+}
+
 export function apply(ctx: any): void {
   ctx.effect(() => ctx.locale.register(LOCALE_NS, {
     zh: { settings: 'dsh-feishu-link' },
@@ -104,11 +136,14 @@ export function apply(ctx: any): void {
   const generatePairing = async (): Promise<PairingInfo> => await call('pairing.generate', null)
   const listPaired = async (): Promise<PairedUser[]> => await call('pairing.list', null)
   const unpair = async (openId: string): Promise<PairedUser[]> => await call('pairing.unpair', { openId })
+  const registrationBegin = async (): Promise<RegistrationInfo> => await call('registration.begin', null)
+  const registrationStatus = async (): Promise<RegistrationStatus> => await call('registration.status', null)
+  const registrationCancel = async (): Promise<void> => { await call('registration.cancel', null) }
 
   ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
     name: 'plugins.bundle.config',
     key: 'dsh-feishu-link',
-    inject: () => ({ load, save, generatePairing, listPaired, unpair }),
+    inject: () => ({ load, save, generatePairing, listPaired, unpair, registrationBegin, registrationStatus, registrationCancel }),
   }, ConfigurationPage))
 }
 
@@ -119,6 +154,9 @@ interface PageProps {
   generatePairing: () => Promise<PairingInfo>
   listPaired: () => Promise<PairedUser[]>
   unpair: (openId: string) => Promise<PairedUser[]>
+  registrationBegin: () => Promise<RegistrationInfo>
+  registrationStatus: () => Promise<RegistrationStatus>
+  registrationCancel: () => Promise<void>
 }
 
 export function ConfigurationPage(props: PageProps) {
@@ -133,6 +171,9 @@ export function ConfigurationPage(props: PageProps) {
   const [pairedUsers, setPairedUsers] = useState<PairedUser[]>([])
   const [now, setNow] = useState(() => Date.now())
   const [copied, setCopied] = useState(false)
+  const [mode, setMode] = useState<'qr' | 'manual' | null>(null)
+  const [registration, setRegistration] = useState<RegistrationState | null>(null)
+  const [registrationBusy, setRegistrationBusy] = useState(false)
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     const next = await props.load(signal)
@@ -148,6 +189,7 @@ export function ConfigurationPage(props: PageProps) {
     setError('')
     refresh(controller.signal).then((next) => {
       if (!controller.signal.aborted) setDraft(draftFrom(next))
+      if (!controller.signal.aborted) setMode(current => current ?? (next.appId.trim().length > 0 ? 'manual' : 'qr'))
     }).catch((reason: unknown) => {
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason))
     })
@@ -181,68 +223,122 @@ export function ConfigurationPage(props: PageProps) {
     return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
   }, [remainingMs])
 
-  const submit = async () => {
-    if (draft === null || snapshot === null) return
+  const waitForConnectionAfterSave = async (): Promise<void> => {
+    for (let attempt = 0; attempt < 15; attempt++) {
+      await new Promise(resolve => window.setTimeout(resolve, attempt === 0 ? 250 : 700))
+      try {
+        const next = await refresh()
+        setDraft(draftFrom(next))
+        if (next.connectionState === 'connected' || next.connectionState === 'failed') {
+          setNotice(next.connectionState === 'connected'
+            ? '✅ 已连接'
+            : '配置已保存，但飞书长连接未建立；请查看最新日志或发送 /diag 排查。')
+          break
+        }
+      } catch {
+        // The plugin is restarting; retry shortly.
+      }
+    }
+  }
+
+  const validateSettings = (draft: Draft): { timeout: number; maxCompleted: number } | null => {
     const timeout = Number(draft.approvalTimeoutSec)
     if (!Number.isFinite(timeout) || timeout <= 0) {
       setError('审批超时必须是大于 0 的数字（秒）')
-      return
+      return null
     }
     const maxCompleted = Number(draft.feishuTaskMaxCompleted)
     if (!Number.isInteger(maxCompleted) || maxCompleted < 0) {
       setError('保留已完成任务数必须是非负整数')
-      return
+      return null
     }
+    return { timeout, maxCompleted }
+  }
+
+  /** Save connection credentials only (manual AppID + AppSecret mode). */
+  const submitManualConnection = async () => {
+    if (draft === null || snapshot === null) return
     if (draft.appId.trim().length === 0) {
       setError('请填写 App ID')
       return
     }
     if (draft.appSecret.trim().length > 0 && !snapshot.credentialsAvailable) {
-      setError('当前环境未提供 DSH credentials 服务，无法安全保存 App Secret；请改用环境变量或手动配置。')
+      setError('当前环境未提供 DSH credentials 服务，无法安全保存 App Secret；请改用环境变量或先解决 credentials 服务。')
       return
     }
     const patch: Record<string, unknown> = {
       appId: draft.appId.trim(),
       appSecretEnv: draft.appSecretEnv.trim() || 'FEISHU_APP_SECRET',
-      defaultCwd: draft.defaultCwd,
-      allowedWorkspaces: draft.allowedWorkspaces.split(/\r?\n/).map(line => line.trim()).filter(Boolean),
-      streaming: draft.streaming,
-      approvalMode: draft.approvalMode,
-      approvalTimeoutSec: timeout,
-      pinConsole: draft.pinConsole,
-      syncMutationTasks: draft.syncMutationTasks,
-      mutationToolNames: draft.mutationToolNames.split(/[,\r\n]+/).map(name => name.trim()).filter(Boolean),
-      feishuTaskListGuid: draft.feishuTaskListGuid.trim(),
-      feishuTaskMaxCompleted: maxCompleted,
     }
     if (draft.appSecret.trim().length > 0) patch.appSecret = draft.appSecret.trim()
     setBusy(true)
     setError('')
-    setNotice('正在保存配置并重新连接…')
+    setNotice('正在保存连接配置并重新连接…')
     try {
       await props.save(patch)
       setDirty(false)
       setDraft(current => current === null ? current : { ...current, appSecret: '' })
-      setNotice('✅ 配置已保存，插件正在重载并重新连接…')
-      for (let attempt = 0; attempt < 12; attempt++) {
-        await new Promise(resolve => window.setTimeout(resolve, attempt === 0 ? 250 : 700))
-        try {
-          const next = await refresh()
-          setDraft(draftFrom(next))
-          if (next.connectionState === 'connected' || next.connectionState === 'failed') {
-            setNotice(next.connectionState === 'connected' ? '✅ 已连接' : '配置已保存，但飞书长连接未建立；请检查 App ID/Secret 和插件日志。')
-            break
-          }
-        } catch {
-          // The plugin is restarting; retry shortly.
-        }
-      }
+      setNotice('✅ 连接配置已保存，插件正在重载并重新连接…')
+      await waitForConnectionAfterSave()
     } catch (reason) {
       setNotice('')
       setError(reason instanceof Error ? reason.message : String(reason))
     } finally {
       setBusy(false)
     }
+  }
+
+  /** Save general settings + Task sync options (no credential fields). */
+  const submit = async () => {
+    if (draft === null || snapshot === null) return
+    const checked = validateSettings(draft)
+    if (checked === null) return
+    const patch: Record<string, unknown> = {
+      defaultCwd: draft.defaultCwd,
+      allowedWorkspaces: draft.allowedWorkspaces.split(/\r?\n/).map(line => line.trim()).filter(Boolean),
+      streaming: draft.streaming,
+      approvalMode: draft.approvalMode,
+      approvalTimeoutSec: checked.timeout,
+      pinConsole: draft.pinConsole,
+      syncMutationTasks: draft.syncMutationTasks,
+      mutationToolNames: draft.mutationToolNames.split(/[,\r\n]+/).map(name => name.trim()).filter(Boolean),
+      feishuTaskListGuid: draft.feishuTaskListGuid.trim(),
+      feishuTaskMaxCompleted: checked.maxCompleted,
+    }
+    setBusy(true)
+    setError('')
+    setNotice('正在保存设置…')
+    try {
+      await props.save(patch)
+      setDirty(false)
+      setNotice('✅ 设置已保存，插件正在重载…')
+      await waitForConnectionAfterSave()
+    } catch (reason) {
+      setNotice('')
+      setError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const beginRegistration = async () => {
+    setRegistrationBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const info = await props.registrationBegin()
+      setRegistration({ info, status: 'pending' })
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setRegistrationBusy(false)
+    }
+  }
+
+  const cancelRegistration = async () => {
+    try { await props.registrationCancel() } catch { /* best effort */ }
+    setRegistration(null)
+    setNotice('')
   }
 
   const generate = async () => {
@@ -283,6 +379,29 @@ export function ConfigurationPage(props: PageProps) {
     }
   }
 
+  useEffect(() => {
+    if (registration === null || registration.status !== 'pending') return
+    let cancelled = false
+    const timer = window.setInterval(() => {
+      void props.registrationStatus().then((result) => {
+        if (cancelled) return
+        if (result.state === 'pending' || result.state === 'idle') return
+        if (result.state === 'saved') {
+          setRegistration(current => current === null ? current : { ...current, status: 'saved', appId: result.appId })
+          setNotice(`✅ 已绑定飞书应用 ${result.appId}，正在重载并重新连接…`)
+          void waitForConnectionAfterSave()
+          return
+        }
+        setRegistration(current => current === null ? current : {
+          ...current,
+          status: result.state,
+          ...(result.state === 'error' ? { message: result.message } : {}),
+        })
+      }).catch(() => { /* plugin reloading; keep polling */ })
+    }, 2000)
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [registration?.status, props.registrationStatus])
+
   if (snapshot === null || draft === null) {
     return (
       <section className="fb-config" aria-label="dsh-feishu-link 配置">
@@ -293,6 +412,7 @@ export function ConfigurationPage(props: PageProps) {
   }
 
   const status = connectionLabel(snapshot.connectionState)
+  const recentWarnings = snapshot.recentLogs ?? []
   return (
     <section className="fb-config" aria-label="dsh-feishu-link 配置">
       <style>{STYLE}</style>
@@ -303,29 +423,97 @@ export function ConfigurationPage(props: PageProps) {
       {!snapshot.configAvailable ? (
         <p className="fb-warning">当前 profile 不支持在页面中保存配置（缺少 configEditor）。可编辑 profile 的 cordis.patch.yml 后重启 DSH。</p>
       ) : null}
-      <div className="fb-grid2">
-        <label className="fb-field">App ID
-          <input className="fb-input" value={draft.appId} disabled={busy} placeholder="cli_..." onChange={event => update('appId', event.target.value)} />
-        </label>
-        <label className="fb-field">App Secret（密文）
-          <input className="fb-input" type="password" autoComplete="new-password" value={draft.appSecret}
-            disabled={busy || !snapshot.credentialsAvailable}
-            placeholder={snapshot.secretConfigured ? '已配置，留空表示保持不变' : '粘贴飞书 App Secret'}
-            onChange={event => update('appSecret', event.target.value)} />
-        </label>
+      <div className="fb-connect">
+        <div className="fb-row fb-gap fb-modebar">
+          <h3 className="fb-subtitle">连接飞书</h3>
+          <div className="fb-tabs" role="tablist" aria-label="飞书连接方式">
+            <button type="button" role="tab" aria-selected={mode !== 'manual'}
+              className={`fb-tab ${mode !== 'manual' ? 'fb-tab-active' : ''}`}
+              onClick={() => setMode('qr')}>扫码绑定（推荐）</button>
+            <button type="button" role="tab" aria-selected={mode === 'manual'}
+              className={`fb-tab ${mode === 'manual' ? 'fb-tab-active' : ''}`}
+              onClick={() => setMode('manual')}>手动配置 AppID / AppSecret</button>
+          </div>
+        </div>
+        {mode !== 'manual' ? (
+          <div className="fb-qr-panel">
+            {registration === null ? (
+              <>
+                <p className="fb-hint">使用飞书 App 扫描二维码，一键创建并绑定专属机器人应用（推荐）。扫码后按飞书页面提示确认即可，凭证会自动保存。</p>
+                <div className="fb-row fb-gap">
+                  <button type="button" className="fb-button fb-primary" onClick={() => void beginRegistration()}
+                    disabled={registrationBusy || !snapshot.configAvailable}>
+                    {registrationBusy ? '正在生成二维码…' : '生成绑定二维码'}
+                  </button>
+                  {snapshot.appId ? <span className="fb-hint">当前已配置 App ID：{snapshot.appId}</span> : null}
+                </div>
+              </>
+            ) : registration.status === 'pending' ? (
+              <div className="fb-qr-layout">
+                <img className="fb-qr" src={registration.info.qrDataUrl} alt="飞书扫码绑定二维码" width={240} height={240} />
+                <div className="fb-qr-side">
+                  <p>请使用飞书 App 扫码，或在浏览器打开下方链接，并按页面提示确认。</p>
+                  <p className="fb-hint"><a href={registration.info.verificationUrl} target="_blank" rel="noreferrer">{registration.info.verificationUrl}</a></p>
+                  <p className="fb-hint">备用码：<code>{registration.info.userCode}</code></p>
+                  <p className="fb-countdown">二维码剩余 {countdownText(registration.info.expiresAt - now)}</p>
+                  <button type="button" className="fb-button" onClick={() => void cancelRegistration()}>取消</button>
+                </div>
+              </div>
+            ) : registration.status === 'saved' ? (
+              <p className="fb-notice">✅ 已绑定飞书应用 {registration.appId}，正在保存并重新连接…</p>
+            ) : (
+              <div>
+                <p role="alert" className="fb-error">
+                  {registration.status === 'denied'
+                    ? '扫码绑定已取消。'
+                    : registration.status === 'expired'
+                      ? '二维码已过期，请重新生成。'
+                      : `扫码绑定失败：${registration.message ?? '未知错误'}`}
+                </p>
+                <button type="button" className="fb-button fb-primary" onClick={() => void beginRegistration()}
+                  disabled={registrationBusy || !snapshot.configAvailable}>重新生成二维码</button>
+              </div>
+            )}
+            <p className="fb-hint">扫码会创建/绑定飞书应用并替换当前 App ID 与 App Secret。已有飞书自建应用时请改用「手动配置」。</p>
+          </div>
+        ) : (
+          <div className="fb-manual">
+            <div className="fb-grid2">
+              <label className="fb-field">App ID
+                <input className="fb-input" value={draft.appId} disabled={busy} placeholder="cli_..." onChange={event => update('appId', event.target.value)} />
+              </label>
+              <label className="fb-field">App Secret（密文）
+                <input className="fb-input" type="password" autoComplete="new-password" value={draft.appSecret}
+                  disabled={busy || !snapshot.credentialsAvailable}
+                  placeholder={snapshot.secretConfigured ? '已配置，留空表示保持不变' : '粘贴飞书 App Secret'}
+                  onChange={event => update('appSecret', event.target.value)} />
+              </label>
+            </div>
+            <p className="fb-hint">
+              {snapshot.credentialsAvailable
+                ? (snapshot.secretConfigured
+                    ? '密钥已保存在 DSH 本地凭据存储，配置文件只保存引用名。'
+                    : '保存时密钥会写入 DSH 本地凭据存储，不会写入 YAML。')
+                : '当前环境未挂载 credentials 服务：这里仅可配置凭据引用名，请改用环境变量提供 App Secret。'}
+              {snapshot.secretSource ? ` 来源：${snapshot.secretSource}` : ''}
+            </p>
+            <label className="fb-field">凭据引用名（appSecretEnv）
+              <input className="fb-input" value={draft.appSecretEnv} disabled={busy} placeholder="FEISHU_APP_SECRET"
+                onChange={event => update('appSecretEnv', event.target.value)} />
+            </label>
+            <p className="fb-hint">需要先在飞书开放平台创建企业自建应用并配置权限、事件与回调，步骤见插件详情页 README「手动配置模式」。</p>
+            <div className="fb-row fb-gap">
+              <button type="button" className="fb-button fb-primary" onClick={() => void submitManualConnection()}
+                disabled={busy || !snapshot.configAvailable}>
+                {busy ? '保存中…' : '保存并连接'}
+              </button>
+              <span className="fb-hint">保存后插件会重载并重新连接。</span>
+            </div>
+          </div>
+        )}
       </div>
-      <p className="fb-hint">
-        {snapshot.credentialsAvailable
-          ? (snapshot.secretConfigured
-              ? '密钥已保存在 DSH 本地凭据存储，配置文件只保存引用名。'
-              : '保存时密钥会写入 DSH 本地凭据存储，不会写入 YAML。')
-          : '当前环境未挂载 credentials 服务：这里仅可配置凭据引用名，请改用环境变量提供 App Secret。'}
-        {snapshot.secretSource ? ` 来源：${snapshot.secretSource}` : ''}
-      </p>
-      <label className="fb-field">凭据引用名（appSecretEnv）
-        <input className="fb-input" value={draft.appSecretEnv} disabled={busy} placeholder="FEISHU_APP_SECRET"
-          onChange={event => update('appSecretEnv', event.target.value)} />
-      </label>
+      <hr className="fb-divider" />
+      <h3 className="fb-subtitle">常用设置</h3>
       <label className="fb-field">默认工作目录（defaultCwd）
         <input className="fb-input" value={draft.defaultCwd} disabled={busy}
           onChange={event => update('defaultCwd', event.target.value)} />
@@ -382,7 +570,7 @@ export function ConfigurationPage(props: PageProps) {
       <p className="fb-hint">需要飞书应用具备 task:task:write / task:task:read 权限。开启后，向会话发送飞书任务 AppLink 或任务卡片即可让 DSH 处理；任务开始/完成会回写评论与状态。</p>
       <div className="fb-row fb-gap">
         <button type="button" className="fb-button fb-primary" onClick={() => void submit()} disabled={busy || !snapshot.configAvailable}>
-          {busy ? '保存中…' : '保存并连接'}
+          {busy ? '保存中…' : '保存设置'}
         </button>
         <button type="button" className="fb-button" onClick={() => { setDraft(draftFrom(snapshot)); setDirty(false); setNotice('') }}
           disabled={busy || !dirty}>放弃修改</button>
@@ -422,6 +610,23 @@ export function ConfigurationPage(props: PageProps) {
           ))}
         </ul>
       )}
+      <hr className="fb-divider" />
+      <h3 className="fb-subtitle">健康与诊断</h3>
+      <p className="fb-hint">
+        插件版本：{snapshot.pluginVersion ?? '未知'} · 本地日志：<code>{snapshot.logFile ?? '（未启用）'}</code>
+      </p>
+      <p className="fb-hint">日志只保存在本机并已脱敏。在飞书发送 <code>/diag</code> 可另外生成带会话与任务信息的诊断 JSON。</p>
+      {recentWarnings.length === 0 ? (
+        <p className="fb-hint">最近没有警告。</p>
+      ) : (
+        <ul className="fb-log-list">
+          {recentWarnings.map((entry, index) => (
+            <li key={`${entry.at}-${index}`} className="fb-log-item">
+              <span className="fb-hint">{formatTime(entry.at)}</span> <strong>[{entry.level}]</strong> {entry.message}
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   )
 }
@@ -451,4 +656,16 @@ const STYLE = `
 .fb-users { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .fb-user { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 8px; border: .5px solid var(--dsw-alias-border-l4, #ccc); border-radius: var(--dsw-radius-md, 6px); }
 .fb-badge { font-weight: 600; }
+.fb-connect { display: flex; flex-direction: column; gap: 8px; }
+.fb-modebar { justify-content: space-between; margin-top: 4px; }
+.fb-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+.fb-tab { min-height: 28px; padding: 4px 10px; border: .5px solid var(--dsw-alias-border-l4, #ccc); border-radius: var(--dsw-radius-md, 6px); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.fb-tab-active { background: var(--dsw-alias-link, #3370ff); color: #fff; border-color: transparent; }
+.fb-qr-panel, .fb-manual { display: flex; flex-direction: column; gap: 8px; }
+.fb-qr-layout { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-start; }
+.fb-qr { border-radius: var(--dsw-radius-md, 6px); background: #fff; padding: 4px; box-sizing: border-box; }
+.fb-qr-side { display: flex; flex-direction: column; gap: 6px; min-width: 220px; flex: 1; }
+.fb-qr-side p { margin: 0; overflow-wrap: anywhere; }
+.fb-log-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.fb-log-item { padding: 4px 6px; border-radius: var(--dsw-radius-md, 6px); background: var(--dsw-alias-bg-layer-3, rgba(127,127,127,.12)); overflow-wrap: anywhere; line-height: 1.5; }
 `

@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis';
+import type { AppRegistrationPoll, AppRegistrationStartInfo } from './connection/app-registration.js';
 export declare const CONFIG_RPC_CHANNEL = "/feishu-bridge-config";
 export interface ConfigRpcSnapshot {
     appId: string;
@@ -27,6 +28,13 @@ export interface ConfigRpcSnapshot {
         openId: string;
         chatId: string;
         pairedAt: number;
+    }>;
+    pluginVersion?: string;
+    logFile?: string;
+    recentLogs?: Array<{
+        at: number;
+        level: string;
+        message: string;
     }>;
 }
 export interface ConfigRpcPatch {
@@ -63,6 +71,11 @@ export interface FeishuConfigRpcDeps {
         pairedAt: number;
     }>>;
     unpairUser(openId: string): Promise<void>;
+    /** Start the Feishu one-click app registration QR flow (optional for bootstrapping tests). */
+    registrationBegin?: () => Promise<AppRegistrationStartInfo>;
+    /** Poll the registration flow; the RPC layer persists credentials on `ok`. */
+    registrationPoll?: () => Promise<AppRegistrationPoll>;
+    registrationCancel?: () => void;
 }
 export declare function validateConfigPatch(value: unknown): ConfigRpcPatch;
 /**

@@ -89,6 +89,21 @@ export interface SkillListCardState {
     skills: readonly AgentSkillSummary[];
     scopeLabel?: string;
 }
+export interface ModelListCardState {
+    models: ReadonlyArray<{
+        provider: string;
+        model: string;
+        name?: string;
+        providerName?: string;
+    }>;
+    current?: {
+        provider: string;
+        model: string;
+    };
+    limit?: number;
+}
+/** Card with a "use this model" button per routable DSH model. */
+export declare function buildModelListCard(state: ModelListCardState): CardObject;
 /** Card listing the user-invocable skills visible to the current session. */
 export declare function buildSkillListCard(state: SkillListCardState): CardObject;
 export type ConsoleState = 'idle' | 'running' | 'waiting_approval' | 'failed' | 'disconnected';

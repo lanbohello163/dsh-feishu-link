@@ -159,3 +159,19 @@
 - 测试：commands `/diag` 及多余参数、help 卡片、gateway 计数、router /diag 摘要+报告写入（含无 writer 降级）、plugin-lifecycle 端到端（DSH_HOME 临时目录验证生成 JSON 且不泄漏 secret）。全量 **28 文件 / 287 通过**，typecheck/build 通过。
 - 实机验证（0.1.3 + rc.4 重载后）：飞书 `/diag` 收到 1644 字诊断回复，报告写入 `C:\Users\zxtech\.dsh\dsh-feishu-link-diag.json`（7387 bytes，pluginVersion=0.1.3、dshVersion=0.3.0-rc.4）。
 - README（中英）新增「排查：/diag」章节与指令表；版本 0.1.4 发布 npm。
+
+## v13 增量（2026-12-19 14:30）：0.2.0 —— 扫码绑定默认 + 可观测性/可靠性/UX
+
+- **扫码绑定（默认体验）**：新文件 `src/connection/app-registration.ts`（`FeishuAppRegistrationFlow`）实现飞书开放平台 PersonalAgent 应用注册 device flow：POST accounts.feishu.cn/oauth/v1/app/registration（action=begin / poll，archetype=PersonalAgent，auth_method=client_secret），用 `qrcode` 生成 PNG dataURL；处理 authorization_pending/slow_down/access_denied/expired_token/网络错误/Lark 租户。config-rpc 新增 `registration.begin/status/cancel`，owner-only；status 返回 ok 时由 host `saveConfig({appId, appSecret})` 写入（secret 不进 RPC 响应）并触发重载。设置页「连接飞书」分两个 tab：默认「扫码绑定（推荐）」（生成二维码/备用链接/倒计时/取消/成功等待重连）与「手动配置 AppID/AppSecret」（原字段 + 凭据引用名 + 保存并连接）。RPC 侧可回退（registration deps 可选）。
+- **持久化日志**：`RotatingLogFile`（默认 `~/.dsh/dsh-feishu-link.log`，1 MiB → `.1`），`captureLogger(logger, buffer, sink)` 同步写内存环和文件；`apply` 用其包裹已脱敏 safeLogger。配置页新增「健康与诊断」：插件版本、日志路径、最近 8 条 warn/error。`ConfigRpcSnapshot` 增 pluginVersion/logFile/recentLogs。
+- **看门狗**：新增 `connectionStartingTimeoutMs`（默认 60s），starting 超时也会按退避重启；状态日志区分 stuck in starting/failed。
+- **Task 同步**：`taskSyncHttpStatus` / `isPermanentTaskSyncError` 识别 400/403/404/410/422 永久错误，`finalize` 更新或评论永久失败时设置 `feishuTaskClosedAt` 并 info 日志，不再每次 reconcile 重试（测试模拟 404 for update/comment 与 500 可重试）。
+- **通知去重**：`finalizeTrackedTask` 新增 `notify?: boolean`；流式卡片路径传 `notify:false`，不再额外发「任务完成」通知卡（无流式仍发）。
+- **持久去重**：`DedupeCache` 支持 `onAccept` 与 `restore`；新文件 `src/gateway/persistent-dedupe.ts` 用 `deliveries` 表 `dedupe:` 前缀（deliveredAt 存 expiry）加载/写回；index 在打开 domain 后建立并传给 createBridge → MessageGateway。TTL 10 分钟。
+- **队列保护**：每聊天最多 20 条未开始普通消息，超过回复「排队已满」；`/stop all`：epoch++ 跳过尚未启动队列、取消活动/观察回合，并回复确认；`/stop` 解析 `all` 参数；help/README 更新。`ChatState.epoch` 初始化。
+- **/model 选择卡片**：`/model` 无参数从 DSH `modelController.catalog()` 取可路由模型（DshAgentRuntime.listModels 返回 ModelOffer[]）；`buildModelListCard` 每个模型一枚 `model:select` 按钮（最多 12 个）；`handleModelPick` 切换模型并保留 session 预留/owner 检查；index 增加 `model:select` 卡片回调。`/model provider/model` 旧行为保留。
+- **/help**：增加 /diag、/stop all、/model 选择、队列上限与上手示例；中英 README 更新扫码绑定默认流程 + 手动配置模式说明，删除旧 row id 升级说明。
+- **测试**：新增 app-registration(5)、persistent-dedupe(2)、diagnostics(2)、plugin-lifecycle starting watchdog、task-sync 永久错误 2、通知去重、队列满、/stop all、/model 卡片、config-rpc registration 等；vitest setupFiles 把 DSH_HOME 指向 temp；覆盖率配置 + @vitest/coverage-v8；`test:coverage` 本地结果 Statements 76.48% / Branches 66.35% / Functions 74.48% / Lines 81.03%；全量 **31 文件 / 305 测试通过**，typecheck/build 通过。
+- **CI**：`.github/workflows/ci.yml`（pnpm 11 + Node 24：install --frozen-lockfile、typecheck、test、build、test:coverage、pnpm pack + tarball 断言、upload lcov artifact）。
+- 注意：本机加入 qrcode 依赖后 plug in manager `set_plugin` 返回 `restart-required`（package-moved），未重启当前 DSH 实例；新代码的 live 验证需重启后进行。已在单元/集成测试验证。
+- 版本 0.2.0 发布 npm。

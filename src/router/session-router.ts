@@ -15,6 +15,7 @@ import type { BindingStore } from '../store/binding-store.js'
 import {
   MAX_CARD_ANSWER_CHARS,
   buildHelpCard,
+  buildModelListCard,
   buildProjectListCard,
   buildSessionListCard,
   buildSkillListCard,
@@ -51,6 +52,14 @@ const silentLogger: LoggerLike = { info() {}, warn() {}, error() {} }
 export interface RoutedModelSelection {
   provider: string
   model: string
+}
+
+/** One routable model advertised by DSH's model catalogue. */
+export interface ModelOffer {
+  provider: string
+  providerName?: string
+  model: string
+  name?: string
 }
 
 /** Minimal Agent surface the router needs; the DSH adapter supplies the real Agent. */
@@ -105,6 +114,8 @@ export interface AgentRuntime {
   steer(agent: RoutedAgent, text: string, context: PromptContext): Promise<void>
   cancel(agent: RoutedAgent): Promise<void>
   selectModel(agent: RoutedAgent, provider: string, model: string): Promise<void>
+  /** Routable models for the `/model` picker; absent when the host has no catalogue. */
+  listModels?(): Promise<ModelOffer[]>
   listSessions(): Promise<SessionSummary[]>
   listWorkspaces?(): Promise<WorkspaceSummary[]>
   ensureWorkspace?(cwd: string, title?: string): Promise<WorkspaceSummary | undefined>
@@ -169,6 +180,8 @@ interface ChatState {
   /** Queued plus currently executing ordinary messages. */
   pending: number
   active?: ActiveTask
+  /** Bumped by `/stop all` so already-queued ordinary messages are skipped. */
+  epoch: number
 }
 
 interface RunningWatchHandle {
@@ -195,7 +208,7 @@ const HELP_TEXT = [
   'dsh-feishu-link 可用指令：',
   '/projects（/ws）— 查看 DSH 项目；点卡片按钮切换项目或查看项目会话',
   '/new [目录] — 新建空白会话（可选工作目录）',
-  '/stop — 停止当前正在运行的任务',
+  '/stop [all] — 停止当前任务；加 all 同时清空尚未开始的排队消息',
   '/steer <内容> — 向运行中的任务追加引导',
   '/status — 查看连接、当前会话、目录、模型与运行状态',
   '/diag — 生成诊断报告（回复摘要并写入 ~/.dsh/dsh-feishu-link-diag.json）',
@@ -203,16 +216,18 @@ const HELP_TEXT = [
   '/tasks — 列出最近任务',
   '/task <taskId> — 查看任务详情',
   '/use <sessionId> — 切换到指定会话',
-  '/model <provider/model> — 切换当前会话模型',
+  '/model [provider/model] — 不带参数显示模型选择卡片；带参数直接切换当前会话模型',
   '/cwd <目录> — 在允许的目录内切换工作目录并新建会话',
   '/skills — 列出当前项目/会话可用的用户技能',
   '/skill <名称> [要求] — 显式加载并使用指定技能',
   '/team [on|off] — 查看或切换当前会话的智能体团队协作模式',
   '支持的飞书事件：im.message.receive_v1（单聊文本、图片、文件、富文本）；card.action.trigger（卡片按钮、审批、提问、技能选择回调）。群聊与机器人消息不处理。',
   '/help — 显示本帮助',
+  '示例：直接发文字开始对话；发图片/文件会作为附件交给 DSH；审批卡片点「允许一次」或「拒绝」；/use <sessionId> 可接管桌面端的会话。',
 ].join('\n')
 
 const BUSY_TEXT = '⚠️ 当前有任务正在运行或排队，请等待完成，或发送 /stop 停止后再操作。'
+const MAX_QUEUED_MESSAGES = 20
 const SESSION_OWNED_TEXT = '⚠️ 该会话正在被另一个聊天处理，请等当前任务结束后再发送。'
 const WELCOME_TEXT = [
   '👋 你好！我是 dsh-feishu-link，已连接到你的本地 DSH。',
@@ -659,7 +674,7 @@ export class SessionRouter {
   private stateFor(chatId: string): ChatState {
     let state = this.states.get(chatId)
     if (state === undefined) {
-      state = { tail: Promise.resolve(), pending: 0 }
+      state = { tail: Promise.resolve(), pending: 0, epoch: 0 }
       this.states.set(chatId, state)
     }
     return state
@@ -667,8 +682,24 @@ export class SessionRouter {
 
   private enqueue(message: IncomingMessage, text: string): void {
     const state = this.stateFor(message.chatId)
+    const queued = Math.max(0, state.pending - (state.active === undefined ? 0 : 1))
+    if (queued >= MAX_QUEUED_MESSAGES) {
+      void this.reply(
+        message.messageId,
+        `⚠️ 排队已满（最多 ${MAX_QUEUED_MESSAGES} 条未开始的消息）。请等待完成，或发送 /stop all 停止任务并清空队列。`,
+      )
+      return
+    }
     state.pending++
-    const run = () => this.processText(message, text, state)
+    const epoch = state.epoch
+    const run = async (): Promise<void> => {
+      if (epoch !== state.epoch) {
+        // `/stop all` cleared messages that had not started yet.
+        state.pending = Math.max(0, state.pending - 1)
+        return
+      }
+      await this.processText(message, text, state)
+    }
     const task = state.tail.then(run, run)
     state.tail = task.catch((error: unknown) => {
       this.logger.error(`feishu-bridge: queued message failed: ${errorMessage(error)}`)
@@ -955,6 +986,9 @@ export class SessionRouter {
         await this.finalizeTrackedTask(task, trackedStatus, {
           summary: answerText,
           ...(trackedError === undefined ? {} : { error: trackedError }),
+          // The streaming card in this chat already shows the final result;
+          // skip the separate "任务完成" card to avoid a double notification.
+          notify: false,
         })
         if (sendLongFile && outcome.kind === 'completed') {
           let output: { path: string; fileName: string; buffer: Buffer } | undefined
@@ -1073,7 +1107,7 @@ export class SessionRouter {
   private async finalizeTrackedTask(
     task: ActiveTask,
     status: TaskStatus,
-    details: { summary?: string; error?: string } = {},
+    details: { summary?: string; error?: string; notify?: boolean } = {},
   ): Promise<void> {
     if (this.taskManager === undefined || task.taskId === undefined || task.taskFinalized === true) return
     task.taskFinalized = true
@@ -1089,6 +1123,7 @@ export class SessionRouter {
       await this.feishuTasks?.finalize(task.taskId, status, details.summary, details.error)
       const duration = finishedAt - (task.taskCreatedAt ?? record.createdAt)
       if ((status === 'done' || status === 'failed')
+        && details.notify !== false
         && this.notifyThresholdMs >= 0
         && duration >= this.notifyThresholdMs
         && this.messaging.sendCardToChat !== undefined) {
@@ -1106,7 +1141,7 @@ export class SessionRouter {
   private async handleCommand(message: IncomingMessage, command: ParsedCommand): Promise<void> {
     switch (command.name) {
       case 'stop':
-        return await this.handleStop(message)
+        return await this.handleStop(message, command.all === true)
       case 'steer':
         return await this.handleSteer(message, command.text)
       case 'status':
@@ -1126,6 +1161,9 @@ export class SessionRouter {
       case 'use':
         return await this.handleUse(message, command.sessionId)
       case 'model':
+        if (command.provider === undefined || command.model === undefined) {
+          return await this.handleModelList(message)
+        }
         return await this.handleModel(message, command.provider, command.model)
       case 'new':
         return await this.handleNew(message, command.cwd)
@@ -1145,7 +1183,11 @@ export class SessionRouter {
     return state !== undefined && (state.pending > 0 || state.active !== undefined)
   }
 
-  private async handleStop(message: IncomingMessage): Promise<void> {
+  private async handleStop(message: IncomingMessage, all = false): Promise<void> {
+    if (all) {
+      await this.handleStopAll(message)
+      return
+    }
     const active = this.states.get(message.chatId)?.active
     if (active === undefined) {
       const watch = this.runningWatches.get(message.chatId)
@@ -1173,6 +1215,50 @@ export class SessionRouter {
       active.cancelled = false
       await this.reply(message.messageId, `❌ 停止任务失败：${errorMessage(error)}`)
     }
+  }
+
+  /** `/stop all`: cancel the active/watched turn AND drop queued ordinary messages. */
+  private async handleStopAll(message: IncomingMessage): Promise<void> {
+    const state = this.states.get(message.chatId)
+    let cancelled = false
+    let error: string | undefined
+    if (state !== undefined) {
+      // Skip every queued message that has not started yet.
+      state.epoch += 1
+      const active = state.active
+      if (active !== undefined) {
+        active.cancelled = true
+        if (active.agent === undefined) {
+          cancelled = true
+        } else {
+          try {
+            await this.runtime.cancel(active.agent)
+            cancelled = true
+          } catch (reason) {
+            active.cancelled = false
+            error = errorMessage(reason)
+          }
+        }
+      } else {
+        const watch = this.runningWatches.get(message.chatId)
+        if (watch !== undefined) {
+          try {
+            await this.runtime.cancel(watch.agent)
+            cancelled = true
+          } catch (reason) {
+            error = errorMessage(reason)
+          }
+        }
+      }
+    }
+    if (error !== undefined) {
+      await this.reply(message.messageId, `❌ 停止任务失败：${error}`)
+      return
+    }
+    await this.reply(
+      message.messageId,
+      cancelled ? '⏹ 已停止当前任务并清空排队中的消息。' : '⏹ 已清空排队中的消息。',
+    )
   }
 
   private async handleSteer(message: IncomingMessage, text: string): Promise<void> {
@@ -1259,6 +1345,74 @@ export class SessionRouter {
       await this.reply(message.messageId, `❌ 切换模型失败：${errorMessage(error)}`)
     } finally {
       if (reservedSessionId !== undefined && this.sessionOwners.get(reservedSessionId) === message.chatId) {
+        this.sessionOwners.delete(reservedSessionId)
+      }
+    }
+  }
+
+  private async handleModelList(message: IncomingMessage): Promise<void> {
+    if (this.runtime.listModels === undefined) {
+      await this.reply(message.messageId, '当前 DSH 环境不支持模型目录；可以直接发送 /model <provider/model>。')
+      return
+    }
+    let offers: ModelOffer[]
+    try {
+      offers = await this.runtime.listModels()
+    } catch (error) {
+      await this.reply(message.messageId, `❌ 读取模型目录失败：${errorMessage(error)}`)
+      return
+    }
+    if (offers.length === 0) {
+      await this.reply(message.messageId, '当前没有可用模型；请先在 DSH 模型设置中配置 provider，或直接发送 /model <provider/model>。')
+      return
+    }
+    const binding = this.store.get(message.chatId)
+    const live = binding?.sessionId === undefined ? undefined : this.runtime.getLiveAgent(binding.sessionId)
+    const current = live?.model.current()
+    if (this.messaging.replyCard !== undefined) {
+      await this.messaging.replyCard(message.messageId, buildModelListCard({
+        models: offers.map(offer => ({
+          provider: offer.provider,
+          model: offer.model,
+          ...(offer.name === undefined ? {} : { name: offer.name }),
+          ...(offer.providerName === undefined ? {} : { providerName: offer.providerName }),
+        })),
+        ...(current === undefined ? {} : { current: { provider: current.provider, model: current.model } }),
+        limit: 12,
+      }))
+      return
+    }
+    const lines = [
+      '可用模型：',
+      ...offers.slice(0, 20).map(offer =>
+        `- ${offer.provider}/${offer.model}${offer.name !== undefined && offer.name !== offer.model ? ` (${offer.name})` : ''}`),
+      '',
+      '发送 /model <provider/model> 切换。',
+    ]
+    await this.reply(message.messageId, lines.join('\n'))
+  }
+
+  /** Model picker card callback. Never throws. */
+  async handleModelPick(chatId: string, provider: string, model: string): Promise<{ ok: boolean; message: string }> {
+    if (this.shuttingDown) return { ok: false, message: '插件正在卸载，暂时不能切换模型。' }
+    const binding = this.store.get(chatId)
+    if (binding === undefined || binding.sessionId === undefined) {
+      return { ok: false, message: '当前还没有会话，请先发送一条消息或 /new 创建会话。' }
+    }
+    let reservedSessionId: string | undefined
+    try {
+      const agent = await this.runtime.resumeAgent(binding.sessionId)
+      const owner = this.sessionOwners.get(agent.id)
+      if (owner !== undefined && owner !== chatId) return { ok: false, message: SESSION_OWNED_TEXT }
+      this.sessionOwners.set(agent.id, chatId)
+      reservedSessionId = agent.id
+      await this.runtime.selectModel(agent, provider, model)
+      this.requestConsoleUpdate(chatId)
+      return { ok: true, message: `✅ 当前会话模型已切换为 ${provider}/${model}` }
+    } catch (error) {
+      return { ok: false, message: `❌ 切换模型失败：${errorMessage(error)}` }
+    } finally {
+      if (reservedSessionId !== undefined && this.sessionOwners.get(reservedSessionId) === chatId) {
         this.sessionOwners.delete(reservedSessionId)
       }
     }

@@ -403,11 +403,11 @@ export function buildHelpCard(): CardObject {
     ['/sessions [all]', '会话选择卡片：当前项目最近 10 条，或全局最近 10 条'],
     ['/use <sessionId>', '直接切换到指定历史会话'],
     ['/new [目录]', '在当前项目或指定目录新建标准 DSH 会话'],
-    ['/stop', '中断当前任务'],
+    ['/stop [all]', '中断当前任务；加 all 同时清空尚未开始排队的消息'],
     ['/steer <内容>', '向运行中的任务追加引导'],
     ['/status', '查看连接、当前项目、会话、目录、模型与队列状态'],
     ['/diag', '生成诊断报告：回复摘要，并写入 ~/.dsh/dsh-feishu-link-diag.json 供桌面端 DSH 排查'],
-    ['/model <provider/model>', '切换当前会话模型'],
+    ['/model [provider/model]', '不带参数显示模型选择卡片；带参数直接切换当前会话模型'],
     ['/cwd <目录>', '校验目录后切换工作目录并新建会话'],
     ['/tasks · /task <id>', '查看持久化任务列表与任务详情'],
     ['/skills', '列出当前项目/会话可用的用户技能'],
@@ -437,7 +437,8 @@ export function buildHelpCard(): CardObject {
             '仅处理单聊中的用户消息，群聊与机器人消息不会处理；无需订阅其他飞书事件。',
           ].join('\n'),
         },
-        { tag: 'markdown', content: '普通文本直接发给当前绑定的 DSH 会话；同一聊天内的普通消息串行排队。其他 `/` 开头的 DSH 原生命令（如 /goal、/compact、/plan）会透传给会话处理。' },
+        { tag: 'markdown', content: '普通文本直接发给当前绑定的 DSH 会话；同一聊天内的普通消息串行排队（最多 20 条）。其他 `/` 开头的 DSH 原生命令（如 /goal、/compact、/plan）会透传给会话处理。' },
+        { tag: 'markdown', content: '**上手示例**：发文字开始对话 · 发图片/文件自动作为附件交给 DSH · 审批卡片点「允许一次」或「拒绝」 · `/use <sessionId>` 接管桌面端会话 · 长时间任务运行中可发 `/steer` 追加引导。' },
       ],
     },
   }
@@ -446,6 +447,66 @@ export function buildHelpCard(): CardObject {
 export interface SkillListCardState {
   skills: readonly AgentSkillSummary[]
   scopeLabel?: string
+}
+
+export interface ModelListCardState {
+  models: ReadonlyArray<{
+    provider: string
+    model: string
+    name?: string
+    providerName?: string
+  }>
+  current?: { provider: string; model: string }
+  limit?: number
+}
+
+/** Card with a "use this model" button per routable DSH model. */
+export function buildModelListCard(state: ModelListCardState): CardObject {
+  const limit = Math.max(1, state.limit ?? 12)
+  const shown = state.models.slice(0, limit)
+  const elements: CardObject[] = [{
+    tag: 'markdown',
+    content: state.current === undefined
+      ? '当前会话模型：默认（尚未加载或尚未选择）'
+      : `当前会话模型：\`${state.current.provider}/${state.current.model}\``,
+  }]
+  if (shown.length === 0) {
+    elements.push({
+      tag: 'markdown',
+      content: '当前 DSH 没有上报可用模型；请先在 DSH 的模型设置里配置 provider，或直接发送 `/model provider/model`。',
+    })
+  }
+  for (const model of shown) {
+    const isCurrent = state.current !== undefined
+      && state.current.provider === model.provider
+      && state.current.model === model.model
+    const name = model.name !== undefined && model.name !== model.model ? `**${model.name}** · ` : ''
+    const providerLabel = model.providerName !== undefined && model.providerName !== model.provider
+      ? ` · ${model.providerName}`
+      : ''
+    elements.push({
+      tag: 'markdown',
+      content: `${isCurrent ? '✓ ' : ''}${name}\`${model.provider}/${model.model}\`${providerLabel}`,
+    })
+    elements.push(plainButton(isCurrent ? '当前模型' : '使用此模型', 'default', {
+      type: 'model:select', provider: model.provider, model: model.model,
+    }))
+  }
+  if (state.models.length > limit) {
+    elements.push({
+      tag: 'markdown',
+      content: `仅显示前 ${limit} 个，共 ${state.models.length} 个。可直接发送 \`/model <provider/model>\` 使用其他模型。`,
+    })
+  }
+  return {
+    schema: '2.0',
+    config: { wide_screen_mode: true },
+    header: {
+      template: 'blue',
+      title: { tag: 'plain_text', content: 'DSH · 选择模型' },
+    },
+    body: { elements },
+  }
 }
 
 /** Card listing the user-invocable skills visible to the current session. */

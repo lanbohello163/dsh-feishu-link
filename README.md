@@ -29,6 +29,12 @@ A DeepSeek Harness (DSH) Host plugin that bridges **Feishu China one-to-one chat
 - Cordis service `ctx.feishuBridge.sendMessage(targetChatId, content)` for other plugins/schedules to push a Feishu text message.
 - Card patch retries on Feishu rate-limit/429 responses with 500ms → 1s → 2s exponential backoff; WebSocket reconnect states remain logged.
 - Startup self-healing: during DSH startup/upgrade the plugin waits briefly for a late-mounting credentials service to resolve `AppSecret`; if the WebSocket reaches a terminal `failed` state, a watchdog recreates the SDK WS client with exponential backoff (no manual reload needed).
+- Persistent rotating log at `~/.dsh/dsh-feishu-link.log` (1 MB → `.1`); the settings page's Health section shows the plugin version, log path and last 8 warnings. `/diag` still writes `~/.dsh/dsh-feishu-link-diag.json`.
+- Inbound dedupe keys are persisted in the `deliveries` table (`dedupe:` prefix), so replayed events remain suppressed across DSH restarts for the 10-minute TTL.
+- At most 20 unstarted messages may queue per chat; `/stop all` cancels the active turn and drops queued messages. No extra "task done" card is sent when the streaming card already shows the final answer.
+- `/model` with no argument shows a model picker card from DSH's `modelController` catalogue; `/model provider/model` still switches directly.
+- The watchdog now also restarts connections stuck in `starting` for 60s; permanent Feishu-task sync errors (404/403 etc.) stop retrying; `/help` has richer examples.
+- **QR binding (default)**: the settings page's Connect Feishu section scans a Feishu QR to create/bind an app and saves credentials automatically; the manual AppID/AppSecret mode remains available.
 
 ## Requirements
 
@@ -42,13 +48,24 @@ The plugin is published on npm as `dsh-feishu-link`. In DSH Desktop open **Plugi
 
 For local development, run `pnpm install && pnpm build`, then use **Plugins → Add plugin** in DSH Desktop to point at this project directory (local link install). The built entry is `lib/index.js`; DSH Desktop owns its desktop profile.
 
-> Upgrading from 0.1.2 or earlier: the bundle row id changed from `feishu-bridge` to `dsh-feishu-link`. If your profile's `cordis.patch.yml` still has a saved `id: feishu-bridge` entry (with appId and the other config), change its `id:` to `dsh-feishu-link` while keeping its `config:` so the old and new rows do not both load.
-
 > Plugin market listings are reviewed by maintainers. If the entry is not listed yet, install it directly by npm package name.
 
-## Configure
+## Connect Feishu
 
-See the [Chinese setup guide](README.zh.md) for the complete Feishu Open Platform walkthrough and permission list.
+### QR binding (recommended, default)
+
+The `dsh-feishu-link` settings page now defaults to **QR binding**: you do not need to create an app in the Feishu console or type App ID / App Secret.
+
+1. In DSH Desktop open **Plugins** → `dsh-feishu-link` settings → **Connect Feishu** → choose **扫码绑定（推荐）** → click **生成绑定二维码**.
+2. Scan the QR code with Feishu (or open its verification link in a browser) and confirm in the Feishu page.
+3. The plugin polls the result every 2 seconds. On success it saves the App ID and App Secret (the secret goes to DSH local credentials, never to YAML), reloads, and connects.
+4. Once the badge says connected, generate a pairing code under **配对绑定 (pairing)** and send `/pair <code>` to the new bot in a Feishu private chat.
+
+> QR binding uses Feishu Open Platform's one-click PersonalAgent app-registration device flow (the same flow as `lark-cli config init --new`). If the created app does not come with every permission/event this plugin uses (for example card buttons do not respond, or pinning fails), add the permissions/events listed in the manual section and publish an app version.
+
+### Manual configuration (existing self-built app)
+
+See the [Chinese setup guide](README.zh.md) for the complete Feishu Open Platform walkthrough and permission list. Switch **Connect Feishu** to **手动配置 AppID / AppSecret** to edit those fields.
 
 Minimal configuration:
 
@@ -71,7 +88,7 @@ Send these as Feishu p2p text messages:
 | Command | Behavior |
 |---|---|
 | `/new [dir]` | Create a fresh session, optionally in an allowed directory. |
-| `/stop` | Cancel the bridge's active DSH turn, or remove its still-queued prompt; other DSH-queued inbox input is preserved. |
+| `/stop [all]` | Cancel the bridge's active DSH turn, or remove its still-queued prompt; other DSH-queued inbox input is preserved. With `all`, also drop this chat's not-yet-started queued messages. |
 | `/steer <text>` | Add guidance to the active task at its next step boundary. |
 | `/status` | Show connection, session, cwd, model, run state, and queue depth. |
 | `/diag` | Produce a diagnostic summary and write `~/.dsh/dsh-feishu-link-diag.json` for desktop DSH troubleshooting. |
@@ -80,7 +97,7 @@ Send these as Feishu p2p text messages:
 | `/tasks` | List the ten most recent tracked tasks with status and duration. |
 | `/task <taskId>` | Show one tracked task's session, prompt, duration, summary or error. |
 | `/use <sessionId>` | Bind an existing cold or live session and its project; its cwd must pass the workspace policy. |
-| `/model <provider/model>` | Validate and select the model for the current session. |
+| `/model [provider/model]` | Without arguments, show a model picker card; with arguments, validate and select the model for the current session. |
 | `/cwd <dir>` | Validate an allowed directory, then create and bind a new session there. |
 | `/help` | Show the command list. |
 

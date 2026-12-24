@@ -4,6 +4,13 @@
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。每个版本在 `CHANGELOG.md` 中对应一个 `## [x.y.z]` 小节，
 发布工作流会把它提取为 GitHub Release 的说明。
 
+## [0.3.3] - 2026-12-24
+
+### Fixed — DSH 0.4 compatibility
+- **支持 DSH `0.4.0-alpha.1`**：`engines.dsh` 由 `^0.3.0-rc.2` 放宽为 `^0.3.0-rc.2 || ^0.4.0-alpha.1`，peer 依赖范围同步放宽（0.4 起 `@deepseek-ai/dsh-*` 为 `0.4.0-alpha.1`、cordis 为 `4.2.2-alpha.3`、schemastery 为 `3.20.2-alpha.3`）。此前旧范围不匹配 0.4，DSH 升级后会跳过整个 bundle：插件页仍显示「已启用」，但飞书连接、配置和工具都没有加载。
+- **适配 DSH 0.4 workspace 存储域 v3**：`Workspace.path` 已移除，工作区目录改为 `workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)`。`createAgent`、`listWorkspaces`、`ensureWorkspace`、`attachSessionToWorkspace`、`listSessions` 统一通过兼容读取取得目录；0.4 优先用 `workspaceRegistry.resolveByPath(cwd)` 做目录匹配（可处理符号链接/短路径），0.3 继续读 `workspace.path`。
+- 新增 DSH 0.4 形态（无 `path`、`defaultEnvironmentId` + `environments.mainDirectory`、`resolveByPath`）的单元测试；测试 333 条通过。
+
 ## [0.3.2] - 2026-12-19
 
 ### Fixed

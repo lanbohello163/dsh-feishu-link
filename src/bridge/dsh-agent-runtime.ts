@@ -102,7 +102,10 @@ export interface DshSessionControllerPort {
 export interface DshWorkspaceLike {
   readonly id: string
   readonly title: string
-  readonly path: string
+  /** DSH <= 0.3: the workspace directory. DSH 0.4 moved it to the default environment. */
+  readonly path?: string
+  /** DSH >= 0.4: environment whose main directory is this workspace's directory. */
+  readonly defaultEnvironmentId?: string
   readonly sessionIds?: readonly string[]
   attachSession?(sessionId: string): Promise<void>
 }
@@ -111,6 +114,10 @@ export interface DshWorkspaceRegistryPort {
   list(): DshWorkspaceLike[]
   create(path: string, title?: string): Promise<DshWorkspaceLike>
   readonly archivedSessionIds?: readonly string[]
+  /** DSH >= 0.4 environment store; resolves a workspace's main directory. */
+  readonly environments?: { mainDirectory(environmentId: string): string }
+  /** DSH >= 0.4 canonical path lookup. */
+  resolveByPath?(path: string): Promise<DshWorkspaceLike | undefined>
 }
 
 export interface DshSessionQueryPort {
@@ -179,6 +186,25 @@ function normalizedPath(path: string | undefined): string | undefined {
   if (path === undefined || path.length === 0) return undefined
   const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '')
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized
+}
+
+/**
+ * Resolve a workspace's main directory across DSH versions. DSH <= 0.3 keeps
+ * `path` on the workspace; DSH 0.4 removed it and the directory now lives in
+ * the workspace's default environment (`workspaceRegistry.environments`).
+ */
+function workspaceDirectory(registry: DshWorkspaceRegistryPort | undefined, workspace: DshWorkspaceLike): string | undefined {
+  if (typeof workspace.path === 'string' && workspace.path.length > 0) return workspace.path
+  const environmentId = workspace.defaultEnvironmentId
+  if (environmentId !== undefined && environmentId.length > 0) {
+    try {
+      const directory = registry?.environments?.mainDirectory(environmentId)
+      if (typeof directory === 'string' && directory.length > 0) return directory
+    } catch {
+      // An unresolved environment only hides this workspace; the others still list.
+    }
+  }
+  return undefined
 }
 
 function extractTitleObservation(value: unknown): { title: string; updatedAt?: number } | undefined {
@@ -706,7 +732,7 @@ export class DshAgentRuntime implements AgentRuntime {
             ? undefined
             : this.workspaceRegistry.list().find(item => item.id === workspaceId)
           if (workspace === undefined
-            || normalizedPath(workspace.path) !== normalizedPath(cwd)) {
+            || normalizedPath(workspaceDirectory(this.workspaceRegistry, workspace)) !== normalizedPath(cwd)) {
             workspace = await this.workspaceRegistry.create(cwd, basename(cwd))
           }
           resolvedWorkspaceId = workspace?.id
@@ -732,12 +758,18 @@ export class DshAgentRuntime implements AgentRuntime {
     this.refreshOptionalServices()
     if (this.workspaceRegistry === undefined) return []
     try {
-      return this.workspaceRegistry.list().map(workspace => ({
-        id: workspace.id,
-        title: workspace.title || basename(workspace.path),
-        path: workspace.path,
-        ...(workspace.sessionIds === undefined ? {} : { sessionIds: [...workspace.sessionIds] }),
-      }))
+      const summaries: WorkspaceSummary[] = []
+      for (const workspace of this.workspaceRegistry.list()) {
+        const path = workspaceDirectory(this.workspaceRegistry, workspace)
+        if (path === undefined) continue
+        summaries.push({
+          id: workspace.id,
+          title: workspace.title || basename(path),
+          path,
+          ...(workspace.sessionIds === undefined ? {} : { sessionIds: [...workspace.sessionIds] }),
+        })
+      }
+      return summaries
     } catch {
       return []
     }
@@ -814,10 +846,11 @@ export class DshAgentRuntime implements AgentRuntime {
     if (this.workspaceRegistry === undefined) return undefined
     try {
       const workspace = await this.workspaceRegistry.create(cwd, title ?? basename(cwd))
+      const path = workspaceDirectory(this.workspaceRegistry, workspace) ?? cwd
       return {
         id: workspace.id,
-        title: workspace.title || basename(workspace.path),
-        path: workspace.path,
+        title: workspace.title || basename(path),
+        path,
         ...(workspace.sessionIds === undefined ? {} : { sessionIds: [...workspace.sessionIds] }),
       }
     } catch {
@@ -829,8 +862,7 @@ export class DshAgentRuntime implements AgentRuntime {
     this.refreshOptionalServices()
     if (this.workspaceRegistry === undefined) return undefined
     try {
-      const workspace = this.workspaceRegistry.list()
-        .find(item => normalizedPath(item.path) === normalizedPath(cwd))
+      const workspace = await this.findWorkspaceByPath(cwd)
       if (workspace === undefined) return undefined
       if (workspace.sessionIds !== undefined && !workspace.sessionIds.includes(sessionId)) {
         await workspace.attachSession?.(sessionId)
@@ -839,6 +871,23 @@ export class DshAgentRuntime implements AgentRuntime {
     } catch {
       return undefined
     }
+  }
+
+  /** Find the workspace whose main directory is `cwd` (DSH 0.4 canonical lookup, else ordered scan). */
+  private async findWorkspaceByPath(cwd: string): Promise<DshWorkspaceLike | undefined> {
+    const registry = this.workspaceRegistry
+    if (registry === undefined) return undefined
+    if (typeof registry.resolveByPath === 'function') {
+      try {
+        const resolved = await registry.resolveByPath(cwd)
+        if (resolved !== undefined) return resolved
+      } catch {
+        // Fall through to the ordered scan (missing directories, or DSH 0.3 without resolveByPath).
+      }
+    }
+    const target = normalizedPath(cwd)
+    if (target === undefined) return undefined
+    return registry.list().find(item => normalizedPath(workspaceDirectory(registry, item)) === target)
   }
 
   async resumeAgent(sessionId: string): Promise<RoutedAgent> {
@@ -1201,7 +1250,7 @@ export class DshAgentRuntime implements AgentRuntime {
     const workspaceByPath = new Map<string, string>()
     for (const workspace of workspaces) {
       for (const sessionId of workspace.sessionIds ?? []) workspaceBySession.set(sessionId, workspace.id)
-      const path = normalizedPath(workspace.path)
+      const path = normalizedPath(workspaceDirectory(this.workspaceRegistry, workspace))
       if (path !== undefined) workspaceByPath.set(path, workspace.id)
     }
     const workspaceOf = (sessionId: string, cwd: string | undefined): string | undefined => {

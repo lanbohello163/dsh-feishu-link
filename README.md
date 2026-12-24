@@ -41,7 +41,7 @@ A DeepSeek Harness (DSH) Host plugin that bridges **Feishu China one-to-one chat
 
 ## Requirements
 
-- DeepSeek Harness `0.3.x`, starting at `0.3.0-rc.2` (`engines.dsh: ^0.3.0-rc.2`).
+- DeepSeek Harness `0.3.x` (starting at `0.3.0-rc.2`) or `0.4.x` (starting at `0.4.0-alpha.1`) — `engines.dsh: ^0.3.0-rc.2 || ^0.4.0-alpha.1`.
 - A **Feishu China (open.feishu.cn) enterprise self-built app** with the bot capability enabled. Lark international is not supported.
 - The DSH Desktop application must stay running to receive messages. Feishu long connections do not replay messages sent while DSH was offline.
 

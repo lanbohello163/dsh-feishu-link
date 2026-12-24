@@ -94,7 +94,10 @@ export interface DshSessionControllerPort {
 export interface DshWorkspaceLike {
     readonly id: string;
     readonly title: string;
-    readonly path: string;
+    /** DSH <= 0.3: the workspace directory. DSH 0.4 moved it to the default environment. */
+    readonly path?: string;
+    /** DSH >= 0.4: environment whose main directory is this workspace's directory. */
+    readonly defaultEnvironmentId?: string;
     readonly sessionIds?: readonly string[];
     attachSession?(sessionId: string): Promise<void>;
 }
@@ -102,6 +105,12 @@ export interface DshWorkspaceRegistryPort {
     list(): DshWorkspaceLike[];
     create(path: string, title?: string): Promise<DshWorkspaceLike>;
     readonly archivedSessionIds?: readonly string[];
+    /** DSH >= 0.4 environment store; resolves a workspace's main directory. */
+    readonly environments?: {
+        mainDirectory(environmentId: string): string;
+    };
+    /** DSH >= 0.4 canonical path lookup. */
+    resolveByPath?(path: string): Promise<DshWorkspaceLike | undefined>;
 }
 export interface DshSessionQueryPort {
     listSessions(signal?: AbortSignal): Promise<readonly {
@@ -195,6 +204,8 @@ export declare class DshAgentRuntime implements AgentRuntime {
     setAgentTeamEnabled(agent: RoutedAgent, enabled: boolean): Promise<boolean>;
     ensureWorkspace(cwd: string, title?: string): Promise<WorkspaceSummary | undefined>;
     attachSessionToWorkspace(sessionId: string, cwd: string): Promise<string | undefined>;
+    /** Find the workspace whose main directory is `cwd` (DSH 0.4 canonical lookup, else ordered scan). */
+    private findWorkspaceByPath;
     resumeAgent(sessionId: string): Promise<RoutedAgent>;
     getLiveAgent(sessionId: string): RoutedAgent | undefined;
     /**

@@ -781,6 +781,71 @@ describe('DshAgentRuntime', () => {
     expect(agents.createCalls).toHaveLength(0)
   })
 
+  it('reads DSH 0.4 workspace directories from the default environment', async () => {
+    const agents = new FakeAgentsPort()
+    const raw = new FakeRawAgent('session-ws4', 'C:\\work')
+    const createRequests: unknown[] = []
+    const controller: DshSessionControllerPort = {
+      async create(request) { createRequests.push(request); return { sessionId: 'session-ws4' } },
+      async resolveAgent() { return { agent: raw } },
+      async list() {
+        return {
+          items: [{ sessionId: 's4', cwd: 'C:\\work', updatedAt: 5, running: false }],
+        }
+      },
+    }
+    const environments = new Map([['env_1', 'C:\\work']])
+    const workspaces = [{ id: 'ws_4', title: 'work', defaultEnvironmentId: 'env_1', sessionIds: ['s-old'] }]
+    const runtime = new DshAgentRuntime({
+      agents,
+      sessionController: controller,
+      workspaceRegistry: {
+        list: () => workspaces,
+        create: async (path, title) => ({ id: 'ws_4', path, title: title ?? 'work', sessionIds: [] }),
+        environments: {
+          mainDirectory: (id) => {
+            const directory = environments.get(id)
+            if (directory === undefined) throw new Error(`unknown environment ${id}`)
+            return directory
+          },
+        },
+      },
+    })
+
+    await expect(runtime.listWorkspaces()).resolves.toEqual([
+      { id: 'ws_4', title: 'work', path: 'C:\\work', sessionIds: ['s-old'] },
+    ])
+    await expect(runtime.ensureWorkspace('C:\\work')).resolves.toMatchObject({ id: 'ws_4', path: 'C:\\work' })
+    await expect(runtime.attachSessionToWorkspace('s-new', 'C:\\work')).resolves.toBe('ws_4')
+    await runtime.createAgent('C:\\work', 'ws_4')
+    expect(createRequests).toEqual([{ workspaceId: 'ws_4' }])
+    const sessions = await runtime.listSessions()
+    expect(sessions).toEqual([
+      expect.objectContaining({ sessionId: 's4', workspaceId: 'ws_4' }),
+    ])
+  })
+
+  it('prefers workspaceRegistry.resolveByPath for path lookups when available', async () => {
+    const agents = new FakeAgentsPort()
+    const calls: string[] = []
+    const workspace = { id: 'ws_canonical', title: 'work', defaultEnvironmentId: 'env_1', sessionIds: [] as string[] }
+    const runtime = new DshAgentRuntime({
+      agents,
+      workspaceRegistry: {
+        list: () => [workspace],
+        create: async () => workspace,
+        environments: { mainDirectory: () => 'C:\\real-work' },
+        resolveByPath: async (path) => {
+          calls.push(path)
+          return workspace
+        },
+      },
+    })
+
+    await expect(runtime.attachSessionToWorkspace('s-canonical', 'C:\\link-work')).resolves.toBe('ws_canonical')
+    expect(calls).toEqual(['C:\\link-work'])
+  })
+
   it('merges sessionQuery corpus, controller state and title snapshots into session picker summaries', async () => {
     const agents = new FakeAgentsPort()
     const controller: DshSessionControllerPort = {

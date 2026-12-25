@@ -9,9 +9,10 @@ describe('validateConfigPatch', () => {
       appSecret: ' top-secret ',
       defaultCwd: ' D:/work ',
       allowedWorkspaces: [' D:/a ', '', 'D:/b'],
-      streaming: false,
-      approvalMode: 'race',
-      approvalTimeoutSec: 45,
+  streaming: false,
+  approvalMode: 'race',
+  questionMode: 'race',
+  approvalTimeoutSec: 45,
       unknown: 'ignored',
     })).toEqual({
       appId: 'cli_0123456789abcdef',
@@ -19,15 +20,17 @@ describe('validateConfigPatch', () => {
       appSecret: 'top-secret',
       defaultCwd: 'D:/work',
       allowedWorkspaces: ['D:/a', 'D:/b'],
-      streaming: false,
-      approvalMode: 'race',
-      approvalTimeoutSec: 45,
+  streaming: false,
+  approvalMode: 'race',
+  questionMode: 'race',
+  approvalTimeoutSec: 45,
     })
   })
 
-  it.each([
-    { approvalMode: 'desktop' },
-    { defaultCwd: '   ' },
+it.each([
+  { approvalMode: 'desktop' },
+  { questionMode: 'always' },
+  { defaultCwd: '   ' },
     { allowedWorkspaces: 'D:/a' },
     { allowedWorkspaces: [1] },
     { appSecretEnv: 'not a ref' },
@@ -63,7 +66,7 @@ describe('registerConfigRpc', () => {
     const snapshot: ConfigRpcSnapshot = {
       appId: 'cli_0123456789abcdef', appSecretEnv: 'FEISHU_APP_SECRET', secretConfigured: false,
       credentialsAvailable: true, defaultCwd: 'D:/work', allowedWorkspaces: [], streaming: true,
-      approvalMode: 'feishu-first', approvalTimeoutSec: 120, connectionState: 'stopped',
+  approvalMode: 'feishu-first', questionMode: 'race', approvalTimeoutSec: 120, connectionState: 'stopped',
       configAvailable: true, pairedUsers: [],
       pinConsole: true, autoSendFiles: true, syncMutationTasks: false,
       mutationToolNames: ['bash', 'pwsh', 'write', 'edit', 'apply_patch'],

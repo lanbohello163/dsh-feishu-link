@@ -26,6 +26,8 @@ export interface QuestionCardState {
   questions: readonly QuestionCardQuestionState[]
   settled: boolean
   cancelled?: boolean
+  /** Settled because the Desktop question UI answered first (race mode). */
+  answeredOnDesktop?: boolean
 }
 
 const RECOMMENDED_SUFFIX = /\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/i
@@ -113,7 +115,11 @@ export function buildQuestionCard(state: QuestionCardState): CardObject {
   if (state.settled) {
     elements.push({
       tag: 'markdown',
-      content: state.cancelled ? '**问题已取消，等待已结束。**' : '**答案已提交，DSH 会继续处理。**',
+      content: state.cancelled
+        ? '**问题已取消，等待已结束。**'
+        : state.answeredOnDesktop === true
+          ? '**已在桌面端回答，DSH 会继续处理。此卡片不再需要操作。**'
+          : '**答案已提交，DSH 会继续处理。**',
     })
   }
   return {
@@ -123,7 +129,9 @@ export function buildQuestionCard(state: QuestionCardState): CardObject {
       template: state.settled ? (state.cancelled ? 'grey' : 'green') : 'orange',
       title: {
         tag: 'plain_text',
-        content: state.settled ? (state.cancelled ? 'DSH 提问 · 已取消' : 'DSH 提问 · 已回答') : 'DSH 提问 · 等待回答',
+        content: state.settled
+          ? (state.cancelled ? 'DSH 提问 · 已取消' : state.answeredOnDesktop === true ? 'DSH 提问 · 桌面端已回答' : 'DSH 提问 · 已回答')
+          : 'DSH 提问 · 等待回答',
       },
     },
     body: { elements },

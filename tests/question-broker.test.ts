@@ -169,4 +169,117 @@ describe('UserQuestionBroker', () => {
     await expect(promise).rejects.toThrow('unloaded')
     expect(JSON.stringify(messaging.patches.at(-1)!.card)).toContain('已取消')
   })
+
+  describe('race with a competing (Desktop) answerer', () => {
+    function pickFirst(card: Record<string, unknown>): Record<string, unknown> {
+      return buttonValues(card).find(v => v.type === 'question:pick' && v.optionIndex === 0)!
+    }
+
+    it('settles with the Desktop answer, clears the card buttons and ignores later Feishu clicks', async () => {
+      const { messaging, broker } = setup()
+      let answerDesktop!: (value: unknown) => void
+      const desktop = new Promise<unknown>((resolve) => { answerDesktop = resolve })
+      const promise = broker.handle('chat-1', { questions: QUESTIONS }, { competing: () => desktop })
+      await until(() => messaging.cards.length === 1)
+      const pick = pickFirst(messaging.cards[0]!.card)
+
+      answerDesktop({ answers: [{ id: 'framework', selected: ['Vue'] }] })
+      await expect(promise).resolves.toEqual({ answers: [{ id: 'framework', selected: ['Vue'] }] })
+
+      const finalCard = messaging.patches.at(-1)!.card
+      expect(JSON.stringify(finalCard)).toContain('已在桌面端回答')
+      expect(buttonValues(finalCard)).toEqual([])
+      await expect(broker.handleAction('chat-1', pick)).resolves.toBe(false)
+      expect(broker.hasPendingText('chat-1')).toBe(false)
+    })
+
+    it('keeps waiting for the Feishu card when Desktop has no answerer', async () => {
+      const { messaging, broker } = setup()
+      const promise = broker.handle('chat-1', { questions: QUESTIONS }, {
+        competing: async () => { throw new Error('no user-questions answerer accepted the request') },
+      })
+      await until(() => messaging.cards.length === 1)
+      await broker.handleAction('chat-1', pickFirst(messaging.cards[0]!.card))
+      await expect(promise).resolves.toEqual({ answers: [{ id: 'framework', selected: ['React'] }] })
+    })
+
+    it('ignores an invalid Desktop answer and still accepts the Feishu answer', async () => {
+      const { messaging, broker } = setup()
+      let answerDesktop!: (value: unknown) => void
+      const desktop = new Promise<unknown>((resolve) => { answerDesktop = resolve })
+      const promise = broker.handle('chat-1', { questions: QUESTIONS }, { competing: () => desktop })
+      await until(() => messaging.cards.length === 1)
+
+      answerDesktop({ answers: [{ id: 'someone-elses-question', selected: ['x'] }] })
+      await Promise.resolve()
+      expect(messaging.patches).toHaveLength(0)
+      expect(JSON.stringify(messaging.cards[0]!.card)).toContain('等待回答')
+
+      await broker.handleAction('chat-1', pickFirst(messaging.cards[0]!.card))
+      await expect(promise).resolves.toEqual({ answers: [{ id: 'framework', selected: ['React'] }] })
+    })
+
+    it('returns the Feishu answer first and ignores a late Desktop answer', async () => {
+      const { messaging, broker } = setup()
+      let answerDesktop!: (value: unknown) => void
+      const desktop = new Promise<unknown>((resolve) => { answerDesktop = resolve })
+      const promise = broker.handle('chat-1', { questions: QUESTIONS }, { competing: () => desktop })
+      await until(() => messaging.cards.length === 1)
+      await broker.handleAction('chat-1', pickFirst(messaging.cards[0]!.card))
+      await expect(promise).resolves.toEqual({ answers: [{ id: 'framework', selected: ['React'] }] })
+      const patchesAfterAnswer = messaging.patches.length
+
+      answerDesktop({ answers: [{ id: 'framework', selected: ['Vue'] }] })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(messaging.patches.length).toBe(patchesAfterAnswer)
+      expect(JSON.stringify(messaging.patches.at(-1)!.card)).toContain('答案已提交')
+    })
+
+    it('falls back to the Desktop answer when the Feishu card cannot be posted', async () => {
+      const messaging = new FakeQuestionMessaging()
+      messaging.sendCardToChat = async () => { throw new Error('card send failed') }
+      const broker = new UserQuestionBroker({
+        messaging, logger: { info() {}, warn() {}, error() {} },
+      })
+      await expect(broker.handle('chat-1', { questions: QUESTIONS }, {
+        competing: async () => ({ answers: [{ id: 'framework', selected: ['Vue'] }] }),
+      })).resolves.toEqual({ answers: [{ id: 'framework', selected: ['Vue'] }] })
+    })
+
+    it('still rejects when the card cannot be posted and Desktop is unavailable', async () => {
+      const messaging = new FakeQuestionMessaging()
+      messaging.sendCardToChat = async () => { throw new Error('card send failed') }
+      const broker = new UserQuestionBroker({
+        messaging, logger: { info() {}, warn() {}, error() {} },
+      })
+      await expect(broker.handle('chat-1', { questions: QUESTIONS }, {
+        competing: async () => { throw new Error('no Desktop answerer') },
+      })).rejects.toThrow('card send failed')
+    })
+
+    it('patches a clean terminal card when Desktop answers while the initial card is still being posted', async () => {
+      const messaging = new FakeQuestionMessaging()
+      let releaseSend!: () => void
+      const sendGate = new Promise<void>((resolve) => { releaseSend = resolve })
+      const originalSend = messaging.sendCardToChat.bind(messaging)
+      messaging.sendCardToChat = async (chatId, card) => {
+        await sendGate
+        return await originalSend(chatId, card)
+      }
+      const broker = new UserQuestionBroker({
+        messaging, logger: { info() {}, warn() {}, error() {} },
+      })
+      const promise = broker.handle('chat-1', { questions: QUESTIONS }, {
+        competing: async () => ({ answers: [{ id: 'framework', selected: ['Vue'] }] }),
+      })
+      // Let the Desktop answer settle the run before sendCardToChat resolves.
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+      releaseSend()
+      await expect(promise).resolves.toEqual({ answers: [{ id: 'framework', selected: ['Vue'] }] })
+      const finalCard = messaging.patches.at(-1)!.card
+      expect(JSON.stringify(finalCard)).toContain('已在桌面端回答')
+      expect(buttonValues(finalCard)).toEqual([])
+    })
+  })
 })

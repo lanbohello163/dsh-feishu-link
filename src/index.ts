@@ -34,7 +34,8 @@ import {
 } from './tasks/feishu-task-sync.js'
 import { AutomationObserver } from './automation/automation-observer.js'
 import { registerConfigRpc, type ConfigRpcPatch, type ConfigRpcSnapshot } from './config-rpc.js'
-import { UserQuestionBroker, type UserQuestionRequestLike } from './questions/question-broker.js'
+import { UserQuestionBroker } from './questions/question-broker.js'
+import { createUserQuestionListener, dismissDesktopQuestion } from './questions/question-listener.js'
 import type { ConnectionState, IncomingAttachment, LoggerLike } from './types.js'
 import {
   captureLogger,
@@ -252,6 +253,7 @@ export async function apply(
       allowedWorkspaces: [...config.allowedWorkspaces],
       streaming: config.streaming,
       approvalMode: config.approvalMode,
+      questionMode: config.questionMode,
       approvalTimeoutSec: config.approvalTimeoutSec,
       pinConsole: config.pinConsole,
       autoSendFiles: config.autoSendFiles,
@@ -294,6 +296,7 @@ export async function apply(
     if (patch.allowedWorkspaces !== undefined) fields.allowedWorkspaces = patch.allowedWorkspaces
     if (patch.streaming !== undefined) fields.streaming = patch.streaming
     if (patch.approvalMode !== undefined) fields.approvalMode = patch.approvalMode
+    if (patch.questionMode !== undefined) fields.questionMode = patch.questionMode
     if (patch.approvalTimeoutSec !== undefined) fields.approvalTimeoutSec = patch.approvalTimeoutSec
     if (patch.pinConsole !== undefined) fields.pinConsole = patch.pinConsole
     if (patch.autoSendFiles !== undefined) fields.autoSendFiles = patch.autoSendFiles
@@ -510,10 +513,11 @@ export async function apply(
       environment: () => ({
         pluginVersion: readPluginVersion(),
         dshVersion: readDshVersion(),
-        streaming: config.streaming,
-        streamThrottleMs: config.streamThrottleMs,
-        approvalMode: config.approvalMode,
-        pinConsole: config.pinConsole,
+      streaming: config.streaming,
+      streamThrottleMs: config.streamThrottleMs,
+      approvalMode: config.approvalMode,
+      questionMode: config.questionMode,
+      pinConsole: config.pinConsole,
         allowUsersConfigured: config.allowUsers.length > 0,
         allowUsersCount: config.allowUsers.length,
         isAllowed: canOperate,
@@ -605,15 +609,16 @@ export async function apply(
       try {
         // Prepend so bound sessions are answerable from Feishu even when the
         // Desktop Web remote-questions listener is registered earlier.
-        const disposer = questionEvents.on('user-questions/request', async (request, next) => {
-          if (closed || questionBroker === undefined) return await next()
-          const candidate = request as UserQuestionRequestLike
-          const sessionId = typeof candidate.agent?.id === 'string' ? candidate.agent.id : undefined
-          if (sessionId === undefined) return await next()
-          const chatId = indexedBindings.index.chatIdFor(sessionId)
-          if (chatId === undefined) return await next()
-          return await questionBroker.handle(chatId, candidate)
-        }, { prepend: true })
+        const disposer = questionEvents.on('user-questions/request', createUserQuestionListener({
+          mode: config.questionMode,
+          active: () => !closed,
+          broker: () => questionBroker,
+          chatIdForSession: sessionId => indexedBindings.index.chatIdFor(sessionId),
+          gateway: () => optionalService(ctx, 'typertGateway'),
+          onDismiss: (sessionId, dismissed) => {
+            logger.info(`feishu-bridge: question waiter for ${sessionId} ended; desktop request dismissed=${dismissed}`)
+          },
+        }), { prepend: true })
         if (typeof disposer === 'function') {
           questionEventDisposer = disposer as () => void
         } else if (disposer !== null && typeof disposer === 'object'

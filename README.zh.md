@@ -110,6 +110,7 @@ $env:FEISHU_APP_SECRET = "你的 App Secret"
 | `defaultCwd` | 默认用户主目录 | 新建会话的默认工作目录 |
 | `allowedWorkspaces` | 默认 `[]` | 非空时是严格目录白名单（仅 `defaultCwd` 与列出目录）；为空时允许 `defaultCwd` 及所有已注册 DSH 项目目录 |
 | `approvalMode` | 默认 `feishu-first` | `feishu-first`：审批卡片由飞书处理；`race`：桌面端与飞书并行，谁先点谁生效，落选端卡片自动收尾 |
+| `questionMode` | 默认 `race` | 会话同时开在桌面端时 `ask_user_question` 由谁回答：`race`：飞书卡片与 Desktop 提问弹窗同时出现，先提交的有效答案生效（另一端自动收尾）；`feishu-first`：只由飞书卡片回答，Desktop 收不到这道题（旧版行为）；`desktop`：插件不接管，只由桌面端回答 |
 
 `appId` 或 App Secret 缺失时，插件仍可安装和启停，但不会发起任何网络连接，只会在日志里提示需要补哪一项配置。
 
@@ -181,10 +182,10 @@ $env:FEISHU_APP_SECRET = "你的 App Secret"
 - **技能指令**：`/skills` 通过 `ctx.sessionSkillCatalog.list({sessionId})`（无绑定会话时回退 `ctx.skills.list({cwd})`，仅保留 `invocation.userInvocable` 的技能）列出当前项目/会话可用技能卡片（名称、描述、whenToUse）。`/skill <名称> [要求]` 校验技能可用后，把请求转成 DSH 原生的 `/技能名 要求` 用户消息入队，由 `dsh-tool-skill` 注入完整技能说明并执行；未知技能给出提示不调用 Agent。**未知 `/` 指令**（如 `/goal`、`/compact`、`/plan` 或未加 `/skill` 的技能触发词）不再拦截报错，原样作为普通消息透传给当前 DSH 会话。
 - **技能快捷方式**：`/skills` 卡片每个技能下有「使用此技能」按钮（`skill:use` 回调）；点击后记下该技能并提示发送要求，下一条消息自动作为 `/技能名 <要求>` 执行，发送 `/cancel` 取消待选。`/skill` 支持**唯一前缀**（如 `/s dev 要求` → `/dev-test-accept 要求`），前缀匹配多个技能时回复候选列表；`/s` 为 `/skill` 的短别名。
 - **DSH 任务清单展示**：`todo_write` / `todo/write` 的最新清单随流式卡片更新，显示 `✅ 已完成 / 🔄 进行中 / ⬜ 待处理` 与完成计数（最多 40 项）。
-- **`ask_user_question` 飞书回答**：桥接在绑定会话上以 prepend 监听 `user-questions/request`，把问题选项显示为飞书卡片按钮。支持单选、多选（勾选后「提交此题」）、「其他…」自定义文字与跳过；无选项的问题自动捕获下一条普通文本作为答案（`/cancel` 跳过）。回答通过 waterfall 返回 DSH，工具继续执行；`signal` 中止或插件卸载时卡片会标记已取消并结束等待。
+- **`ask_user_question` 飞书或桌面端回答**：桥接在绑定会话上以 prepend 监听 `user-questions/request`，把问题选项显示为飞书卡片按钮。支持单选、多选（勾选后「提交此题」）、「其他…」自定义文字与跳过；无选项的问题自动捕获下一条普通文本作为答案（`/cancel` 跳过）。回答通过 waterfall 返回 DSH，工具继续执行；`signal` 中止或插件卸载时卡片会标记已取消并结束等待。**`questionMode`（默认 `race`）**决定谁能回答：`race` 还会调用下游 waterfall（`next()`）让 Desktop 也弹出提问——先提交的有效答案生效；Desktop 先答时飞书卡片会被改成「已在桌面端回答」并去掉按钮；飞书先答时还会主动取消那条已转发的 Desktop 提问（`typertGateway` 的 cancel 帧），Desktop 的提问卡片会自动移除。`feishu-first` 保持旧行为（Desktop 看不到这道题）；`desktop` 完全不接管。旧版本固定等同于 `feishu-first`，因此提问等待期间桌面端输入会被锁住。
 - **`/team [on|off]`**：查看或切换当前会话的智能体团队协作模式（调用 `ctx.agentTeams.setEnabled`，写入本会话 `team/mode`，随会话持久化）。`/team` 无参数显示当前状态；等于桌面的「模型与推理等级 → 使用智能体团队」开关，仅影响当前根会话树。新会话默认关闭，需 `/team on` 开启。
 - 任务完成回写现在先于可选的长时间任务汇总通知，避免通知失败/卡住延迟飞书任务完成；启动时会重建未写入完成标记的终态任务（重试评论与 `completed_at`），并用任务原 `finishedAt` 计算耗时。`/task <id>` 若已关联飞书任务会直接附上任务 AppLink。
-- **可视化配置页**：Client 入口 `./client` 通过 `plugins.bundle.config` slot（key=`dsh-feishu-link`）渲染；支持 App ID、App Secret 密文输入并保存到 `ctx.credentials` 引用 `appSecretEnv`（默认 `FEISHU_APP_SECRET`），配置 YAML 只保存引用名；状态徽标实时显示连接状态；可编辑 `defaultCwd`、`allowedWorkspaces`、`streaming`、`approvalMode`、`approvalTimeoutSec`；生成 6 位配对码并显示倒计时/复制、列出已绑定用户并一键解绑。保存经 `configEditor.edit` 触发插件重载（`configRevision` 内部字段用于确保仅密钥变更也重载）。无 credentials 服务时只允许编辑引用名。
+- **可视化配置页**：Client 入口 `./client` 通过 `plugins.bundle.config` slot（key=`dsh-feishu-link`）渲染；支持 App ID、App Secret 密文输入并保存到 `ctx.credentials` 引用 `appSecretEnv`（默认 `FEISHU_APP_SECRET`），配置 YAML 只保存引用名；状态徽标实时显示连接状态；可编辑 `defaultCwd`、`allowedWorkspaces`、`streaming`、`approvalMode`、`questionMode`、`approvalTimeoutSec`；生成 6 位配对码并显示倒计时/复制、列出已绑定用户并一键解绑。保存经 `configEditor.edit` 触发插件重载（`configRevision` 内部字段用于确保仅密钥变更也重载）。无 credentials 服务时只允许编辑引用名。
 - **`/pair` 配对**：配置页生成 6 位数字配对码（默认 5 分钟、成功一次即失效、连续输错 5 次作废）。配对码激活期间，非白名单用户只能发送 `/pair <code>`；配对成功后自动加入可访问名单并持久化到 `paired_users` 表，可在配置页解绑（解绑后回退到静态 `allowUsers`）。
 - **新增 Storage Domain 表**：`paired_users`、`deliveries`；`bindings` 增加 `consoleMessageId`；`tasks` 增加 `mutated`、`feishuTaskGuid`。
 - **新增配置项**：`pinConsole`、`syncMutationTasks`、`mutationToolNames`、`feishuTaskListGuid`、`feishuTaskMaxCompleted`（以及内部 `configRevision`）。

@@ -11,9 +11,10 @@ describe('plugin Config', () => {
     expect(config.allowedWorkspaces).toEqual([])
     expect(config.defaultCwd.length).toBeGreaterThan(0)
     expect(config.streaming).toBe(true)
-    expect(config.streamThrottleMs).toBe(400)
-    expect(config.approvalMode).toBe('feishu-first')
-    expect(config.approvalTimeoutSec).toBe(120)
+  expect(config.streamThrottleMs).toBe(400)
+  expect(config.approvalMode).toBe('feishu-first')
+  expect(config.questionMode).toBe('race')
+  expect(config.approvalTimeoutSec).toBe(120)
     expect(config.pinConsole).toBe(true)
     expect(config.autoSendFiles).toBe(true)
     expect(config.syncMutationTasks).toBe(false)
@@ -27,9 +28,10 @@ describe('plugin Config', () => {
       appId: 'cli_0123456789abcdef',
       allowUsers: ['ou_owner'],
       streamThrottleMs: 250,
-      approvalTimeoutSec: 90,
-      approvalMode: 'race',
-      pinConsole: false,
+  approvalTimeoutSec: 90,
+  approvalMode: 'race',
+  questionMode: 'desktop',
+  pinConsole: false,
       syncMutationTasks: true,
       mutationToolNames: ['bash', 'custom_write'],
       feishuTaskListGuid: 'list_123',
@@ -39,9 +41,10 @@ describe('plugin Config', () => {
     expect(config.appId).toBe('cli_0123456789abcdef')
     expect(config.allowUsers).toEqual(['ou_owner'])
     expect(config.streamThrottleMs).toBe(250)
-    expect(config.approvalTimeoutSec).toBe(90)
-    expect(config.approvalMode).toBe('race')
-    expect(config.pinConsole).toBe(false)
+  expect(config.approvalTimeoutSec).toBe(90)
+  expect(config.approvalMode).toBe('race')
+  expect(config.questionMode).toBe('desktop')
+  expect(config.pinConsole).toBe(false)
     expect(config.syncMutationTasks).toBe(true)
     expect(config.mutationToolNames).toEqual(['bash', 'custom_write'])
     expect(config.feishuTaskListGuid).toBe('list_123')
@@ -58,7 +61,8 @@ describe('plugin Config', () => {
     expect(() => Config({ streamThrottleMs: 99 })).toThrow()
     expect(() => Config({ streamThrottleMs: 5_001 })).toThrow()
     expect(() => Config({ approvalTimeoutSec: 9 })).toThrow()
-    expect(() => Config({ approvalTimeoutSec: 3_601 })).toThrow()
+  expect(() => Config({ approvalTimeoutSec: 3_601 })).toThrow()
+  expect(() => Config({ questionMode: 'bogus' as never })).toThrow()
     expect(() => Config({ feishuTaskMaxCompleted: -1 })).toThrow()
     expect(() => Config({ feishuTaskMaxCompleted: 1_001 })).toThrow()
     expect(Config({ appId: 'cli_abcdef0123456789', streamThrottleMs: 100, approvalTimeoutSec: 10, feishuTaskMaxCompleted: 0 }).appId)

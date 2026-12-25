@@ -23,6 +23,8 @@ export interface QuestionCardState {
     questions: readonly QuestionCardQuestionState[];
     settled: boolean;
     cancelled?: boolean;
+    /** Settled because the Desktop question UI answered first (race mode). */
+    answeredOnDesktop?: boolean;
 }
 /** Mirror DSH Web's convention: the submitted value drops the "(Recommended)" suffix. */
 export declare function splitRecommendedLabel(label: string): {

@@ -11,6 +11,7 @@ export interface ConfigRpcSnapshot {
     allowedWorkspaces: string[];
     streaming: boolean;
     approvalMode: 'feishu-first' | 'race';
+    questionMode: 'feishu-first' | 'race' | 'desktop';
     approvalTimeoutSec: number;
     connectionState: string;
     configAvailable: boolean;
@@ -47,6 +48,7 @@ export interface ConfigRpcPatch {
     allowedWorkspaces?: string[];
     streaming?: boolean;
     approvalMode?: 'feishu-first' | 'race';
+    questionMode?: 'feishu-first' | 'race' | 'desktop';
     approvalTimeoutSec?: number;
     pinConsole?: boolean;
     autoSendFiles?: boolean;

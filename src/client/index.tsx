@@ -49,6 +49,7 @@ interface Snapshot {
   allowedWorkspaces: string[]
   streaming: boolean
   approvalMode: 'feishu-first' | 'race'
+  questionMode: 'feishu-first' | 'race' | 'desktop'
   approvalTimeoutSec: number
   connectionState: string
   configAvailable: boolean
@@ -73,6 +74,7 @@ interface Draft {
   allowedWorkspaces: string
   streaming: boolean
   approvalMode: 'feishu-first' | 'race'
+  questionMode: 'feishu-first' | 'race' | 'desktop'
   approvalTimeoutSec: string
   pinConsole: boolean
   autoSendFiles: boolean
@@ -93,6 +95,7 @@ function draftFrom(snapshot: Snapshot): Draft {
     allowedWorkspaces: snapshot.allowedWorkspaces.join('\n'),
     streaming: snapshot.streaming,
     approvalMode: snapshot.approvalMode,
+    questionMode: snapshot.questionMode,
     approvalTimeoutSec: String(snapshot.approvalTimeoutSec),
     pinConsole: snapshot.pinConsole,
     autoSendFiles: snapshot.autoSendFiles,
@@ -305,6 +308,7 @@ export function ConfigurationPage(props: PageProps) {
       allowedWorkspaces: draft.allowedWorkspaces.split(/\r?\n/).map(line => line.trim()).filter(Boolean),
       streaming: draft.streaming,
       approvalMode: draft.approvalMode,
+      questionMode: draft.questionMode,
       approvalTimeoutSec: checked.timeout,
       pinConsole: draft.pinConsole,
       autoSendFiles: draft.autoSendFiles,
@@ -544,6 +548,15 @@ export function ConfigurationPage(props: PageProps) {
             onChange={event => update('approvalTimeoutSec', event.target.value)} />
         </label>
       </div>
+      <label className="fb-field">提问模式（questionMode）
+        <select className="fb-input" value={draft.questionMode} disabled={busy}
+          onChange={event => update('questionMode', event.target.value as Draft['questionMode'])}>
+          <option value="race">race（飞书卡片与桌面端弹窗同时出现，谁先答谁生效）</option>
+          <option value="feishu-first">feishu-first（只由飞书卡片回答）</option>
+          <option value="desktop">desktop（不接管，只由桌面端回答）</option>
+        </select>
+      </label>
+      <p className="fb-hint">apply 到 ask_user_question 提问：race 时飞书和 Desktop 都能作答，先提交的生效，另一边自动收尾；feishu-first 会屏蔽 Desktop 的提问弹窗；desktop 则不在飞书显示提问卡片。</p>
       <label className="fb-check">
         <input type="checkbox" checked={draft.streaming} disabled={busy}
           onChange={event => update('streaming', event.target.checked)} />

@@ -11,6 +11,12 @@ export interface Config {
   streaming: boolean
   streamThrottleMs: number
   approvalMode: 'feishu-first' | 'race'
+  /**
+   * Where `ask_user_question` is answered: `feishu-first` (only the Feishu card
+   * can answer), `race` (Feishu card and Desktop question UI in parallel, the
+   * first answer wins) or `desktop` (never intercept; only Desktop answers).
+   */
+  questionMode: 'feishu-first' | 'race' | 'desktop'
   approvalTimeoutSec: number
   pinConsole: boolean
   /** Auto-send shareable files (docs/images/archives) the Agent produced in a turn. */
@@ -36,6 +42,11 @@ export const Config = Schema.object({
     Schema.const('feishu-first'),
     Schema.const('race'),
   ]).default('feishu-first').description('Where to handle tool approvals when the session is also open in Desktop: feishu-first asks Feishu first, race accepts whichever side answers first.'),
+  questionMode: Schema.union([
+    Schema.const('feishu-first'),
+    Schema.const('race'),
+    Schema.const('desktop'),
+  ]).default('race').description('Where to handle ask_user_question prompts when the session is also open in Desktop: race shows the question on both Feishu and Desktop and accepts the first answer, feishu-first only lets the Feishu card answer, desktop passes the question through to Desktop only.'),
   approvalTimeoutSec: Schema.number().min(10).max(3_600).default(120).description('Seconds to wait for an approval before it times out (10-3600).'),
   pinConsole: Schema.boolean().default(true).description('Pin a persistent DSH console card to the top of the chat.'),
   autoSendFiles: Schema.boolean().default(true).description('Auto-send shareable files (documents, images, archives) the Agent produced during a turn.'),

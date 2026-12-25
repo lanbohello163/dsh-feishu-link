@@ -48,6 +48,16 @@ export interface UserQuestionBrokerOptions {
   logger?: LoggerLike
 }
 
+export interface UserQuestionHandleOptions {
+  /**
+   * Race mode: a second answerer (the Desktop question UI, reached through the
+   * downstream waterfall `next()`), asked in parallel with the Feishu card.
+   * The first valid answer wins; a rejected or unavailable Desktop answerer
+   * leaves the Feishu card in charge.
+   */
+  competing?: () => Promise<unknown>
+}
+
 /** Router-facing port: while a question awaits custom text, the next plain message is its answer. */
 export interface PendingQuestionPort {
   hasPendingText(chatId: string): boolean
@@ -89,6 +99,8 @@ interface QuestionRun {
   awaitingQuestionId?: string
   settled: boolean
   cancelled: boolean
+  /** The Desktop UI answered while the Feishu card was still waiting (race mode). */
+  answeredOnDesktop?: boolean
   chain: Promise<void>
   resolve(answer: UserQuestionAnswer): void
   reject(error: Error): void
@@ -114,7 +126,7 @@ export class UserQuestionBroker implements PendingQuestionPort {
     this.logger = options.logger ?? silentLogger
   }
 
-  async handle(chatId: string, request: UserQuestionRequestLike): Promise<UserQuestionAnswer> {
+  async handle(chatId: string, request: UserQuestionRequestLike, options: UserQuestionHandleOptions = {}): Promise<UserQuestionAnswer> {
     if (this.disposed) throw new Error('feishu-bridge: user questions are no longer available')
     const id = randomUUID()
     let resolveAnswer!: (answer: UserQuestionAnswer) => void
@@ -164,9 +176,42 @@ export class UserQuestionBroker implements PendingQuestionPort {
       run.abortListener = listener
       request.signal.addEventListener('abort', listener, { once: true })
     }
+
+    let desktop: Promise<unknown> | undefined
+    if (options.competing !== undefined) {
+      desktop = Promise.resolve().then(options.competing)
+      desktop.then((raw) => {
+        const answer = parseCompetingAnswer(raw, run.states)
+        if (answer === undefined) {
+          if (!run.settled) this.logger.warn('feishu-bridge: ignored an invalid Desktop answer to a user question')
+          return
+        }
+        this.settleFromDesktop(run, answer)
+      }, (error: unknown) => {
+        // No Desktop client is listening (or it detached): the Feishu card stays in charge.
+        if (error !== null && typeof error === 'object' && (error as { code?: unknown }).code === 'FEISHU_ANSWERED') {
+          // We answered from Feishu and withdrew the Desktop request ourselves.
+          return
+        }
+        this.logger.info(`feishu-bridge: Desktop answerer unavailable for a user question: ${message(error)}`)
+      })
+    }
+
     try {
       run.cardMessageId = await this.messaging.sendCardToChat(chatId, buildQuestionCard(this.cardState(run)))
     } catch (error) {
+      if (desktop !== undefined) {
+        // Race mode: the card could not be posted, so let a real Desktop answer settle the question.
+        try {
+          const answer = parseCompetingAnswer(await desktop, run.states)
+          if (answer !== undefined) {
+            this.settleFromDesktop(run, answer)
+            return answer
+          }
+        } catch {
+          /* Desktop is unavailable too; fall through and reject below. */
+        }
+      }
       if (!run.settled) {
         this.removeRun(run)
         run.settled = true
@@ -180,6 +225,18 @@ export class UserQuestionBroker implements PendingQuestionPort {
       await this.render(run).catch(() => {})
     }
     return answer
+  }
+
+  /** Race mode: the Desktop UI answered first. Close the Feishu card without buttons. */
+  private settleFromDesktop(run: QuestionRun, answer: UserQuestionAnswer): void {
+    if (run.settled) return
+    run.settled = true
+    run.answeredOnDesktop = true
+    this.removeRun(run)
+    run.resolve(answer)
+    if (run.cardMessageId !== undefined) {
+      void this.render(run).catch(error => this.logger.warn(`feishu-bridge: question card patch failed: ${message(error)}`))
+    }
   }
 
   /** Apply one card callback for a question card. Returns false when it no longer applies. */
@@ -360,6 +417,7 @@ export class UserQuestionBroker implements PendingQuestionPort {
       questions,
       settled: run.settled,
       ...(run.cancelled ? { cancelled: true } : {}),
+      ...(run.answeredOnDesktop === true ? { answeredOnDesktop: true } : {}),
     }
   }
 
@@ -371,4 +429,30 @@ export class UserQuestionBroker implements PendingQuestionPort {
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * Validate and normalize an answer a competing (Desktop) answerer returned.
+ * Anything that does not answer exactly this question batch is ignored.
+ */
+function parseCompetingAnswer(raw: unknown, states: readonly { id: string }[]): UserQuestionAnswer | undefined {
+  if (raw === null || typeof raw !== 'object') return undefined
+  const answers = (raw as { answers?: unknown }).answers
+  if (!Array.isArray(answers)) return undefined
+  const byId = new Map<string, UserQuestionAnswerItem>()
+  for (const item of answers) {
+    if (item === null || typeof item !== 'object') return undefined
+    const entry = item as Record<string, unknown>
+    if (typeof entry.id !== 'string' || byId.has(entry.id)) return undefined
+    if (!Array.isArray(entry.selected) || entry.selected.some(option => typeof option !== 'string')) return undefined
+    if (entry.custom !== undefined && typeof entry.custom !== 'string') return undefined
+    const custom = typeof entry.custom === 'string' && entry.custom.length > 0 ? entry.custom : undefined
+    byId.set(entry.id, {
+      id: entry.id,
+      selected: [...(entry.selected as string[])],
+      ...(custom === undefined ? {} : { custom }),
+    })
+  }
+  if (byId.size !== states.length || states.some(state => !byId.has(state.id))) return undefined
+  return { answers: states.map(state => byId.get(state.id) as UserQuestionAnswerItem) }
 }

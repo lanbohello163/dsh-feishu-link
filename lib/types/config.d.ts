@@ -9,6 +9,12 @@ export interface Config {
     streaming: boolean;
     streamThrottleMs: number;
     approvalMode: 'feishu-first' | 'race';
+    /**
+     * Where `ask_user_question` is answered: `feishu-first` (only the Feishu card
+     * can answer), `race` (Feishu card and Desktop question UI in parallel, the
+     * first answer wins) or `desktop` (never intercept; only Desktop answers).
+     */
+    questionMode: 'feishu-first' | 'race' | 'desktop';
     approvalTimeoutSec: number;
     pinConsole: boolean;
     /** Auto-send shareable files (docs/images/archives) the Agent produced in a turn. */
@@ -30,6 +36,7 @@ export declare const Config: Schema<Schemastery.ObjectS<NoInfer<{
     streaming: Schema<boolean, boolean, "defined">;
     streamThrottleMs: Schema<number, number, "defined">;
     approvalMode: Schema<"feishu-first" | "race", "feishu-first" | "race", "defined">;
+    questionMode: Schema<"feishu-first" | "race" | "desktop", "feishu-first" | "race" | "desktop", "defined">;
     approvalTimeoutSec: Schema<number, number, "defined">;
     pinConsole: Schema<boolean, boolean, "defined">;
     autoSendFiles: Schema<boolean, boolean, "defined">;
@@ -48,6 +55,7 @@ export declare const Config: Schema<Schemastery.ObjectS<NoInfer<{
     streaming: Schema<boolean, boolean, "defined">;
     streamThrottleMs: Schema<number, number, "defined">;
     approvalMode: Schema<"feishu-first" | "race", "feishu-first" | "race", "defined">;
+    questionMode: Schema<"feishu-first" | "race" | "desktop", "feishu-first" | "race" | "desktop", "defined">;
     approvalTimeoutSec: Schema<number, number, "defined">;
     pinConsole: Schema<boolean, boolean, "defined">;
     autoSendFiles: Schema<boolean, boolean, "defined">;

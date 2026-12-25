@@ -13,6 +13,7 @@ export interface ConfigRpcSnapshot {
   allowedWorkspaces: string[]
   streaming: boolean
   approvalMode: 'feishu-first' | 'race'
+  questionMode: 'feishu-first' | 'race' | 'desktop'
   approvalTimeoutSec: number
   connectionState: string
   configAvailable: boolean
@@ -38,6 +39,7 @@ export interface ConfigRpcPatch {
   allowedWorkspaces?: string[]
   streaming?: boolean
   approvalMode?: 'feishu-first' | 'race'
+  questionMode?: 'feishu-first' | 'race' | 'desktop'
   approvalTimeoutSec?: number
   pinConsole?: boolean
   autoSendFiles?: boolean
@@ -121,6 +123,12 @@ export function validateConfigPatch(value: unknown): ConfigRpcPatch {
   if (record.approvalMode !== undefined) {
     if (record.approvalMode !== 'feishu-first' && record.approvalMode !== 'race') throw new Error('approvalMode 只能是 feishu-first 或 race')
     patch.approvalMode = record.approvalMode
+  }
+  if (record.questionMode !== undefined) {
+    if (record.questionMode !== 'feishu-first' && record.questionMode !== 'race' && record.questionMode !== 'desktop') {
+      throw new Error('questionMode 只能是 feishu-first、race 或 desktop')
+    }
+    patch.questionMode = record.questionMode
   }
   if (record.approvalTimeoutSec !== undefined) {
     if (typeof record.approvalTimeoutSec !== 'number' || !Number.isFinite(record.approvalTimeoutSec)

@@ -4,6 +4,16 @@
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。每个版本在 `CHANGELOG.md` 中对应一个 `## [x.y.z]` 小节，
 发布工作流会把它提取为 GitHub Release 的说明。
 
+## [0.3.4] - 2026-12-25
+
+### Fixed — `ask_user_question` no longer locks the Desktop UI
+- 新增 `questionMode` 配置（`race` / `feishu-first` / `desktop`，**默认 `race`**）。旧版插件用 `prepend` 监听 `user-questions/request` 后不调用 `next()`，绑定会话的提问只出现在飞书，Desktop 的提问弹窗收不到、输入被锁——用户看到「飞书一问，桌面端就操作不了」。
+- `race`：飞书卡片与 Desktop 提问 UI 并行，**先提交的有效答案生效**。Desktop 先答 → 飞书卡片改成「已在桌面端回答」并去掉按钮（`QuestionCardState.answeredOnDesktop`）；飞书先答 → agent 立即继续，Desktop 的等待不再阻塞。Desktop 答案与问题 id 不匹配或没有 Desktop 应答者时忽略，仍由飞书卡片回答；飞书卡片发不出去时回退到 Desktop 答案。
+- 飞书先答时还会**主动取消 Desktop 那条已转发的提问**（`dismissDesktopQuestion`：经 `ctx.get('typertGateway')` 的内部 `pendingRemoteEvents` / `cancelRemoteEvent` 对该 agent 的 `user-questions/request` 事件发 cancel 帧），Desktop 客户端收到后中止该请求的 signal，提问卡片自动移除——不需要用户再点或刷新。Desktop 先答时该事件已 settle，这里是 no-op。若未来 DSH 改了这些内部字段名，会自动降级为不影响回答（只记一条 `desktop request dismissed=false` 日志）。
+- `feishu-first`：保持旧行为（仅飞书）；`desktop`：完全不接管、只交给 Desktop。
+- 新增 `src/questions/question-listener.ts`（可单测的 waterfall 监听器工厂）+ `tests/question-listener.test.ts`；扩展 `tests/question-broker.test.ts`（race 各分支）；配置页增加「提问模式」下拉；README/配置快照/诊断环境加入 `questionMode`。
+- 说明：旧版固定等同于 `feishu-first`；`approvalMode` 不在此变更内（仍默认 `feishu-first`）。
+
 ## [0.3.3] - 2026-12-24
 
 ### Fixed — DSH 0.4 compatibility

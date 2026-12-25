@@ -13,6 +13,7 @@ const REQUEST = {
 }
 const FEISHU_ANSWER = { answers: [{ id: 'q1', selected: ['是'] }] }
 const DESKTOP_ANSWER = { answers: [{ id: 'q1', selected: ['否'] }] }
+type HandleOptions = { competing?: () => Promise<unknown> }
 
 interface FakeEntry { id: string; event: string; agentId: string }
 
@@ -46,7 +47,7 @@ function setup(mode: UserQuestionMode, overrides: {
   gateway?: unknown
   onDismiss?: (sessionId: string, dismissed: boolean) => void
 } = {}) {
-  const handle = vi.fn(async (_chatId: string, _request: unknown, _options?: unknown) => FEISHU_ANSWER)
+  const handle = vi.fn(async (_chatId: string, _request: unknown, _options?: HandleOptions): Promise<unknown> => FEISHU_ANSWER)
   const broker = overrides.broker === undefined ? { handle } : overrides.broker as { handle: typeof handle } | null
   const next = vi.fn(overrides.next ?? (async () => DESKTOP_ANSWER))
   const listener = createUserQuestionListener({
@@ -131,8 +132,8 @@ describe('createUserQuestionListener', () => {
       return new Promise<unknown>(() => {})
     })
     // Behave like the real broker: start the Desktop race, let Feishu answer first.
-    handle.mockImplementation(async (_chatId: string, _request: unknown, options?: { competing: () => Promise<unknown> }) => {
-      void options.competing().catch(() => {})
+    handle.mockImplementation(async (_chatId: string, _request: unknown, options?: HandleOptions) => {
+      void options?.competing?.().catch(() => {})
       return FEISHU_ANSWER
     })
 
@@ -151,8 +152,8 @@ describe('createUserQuestionListener', () => {
       fake.add({ id: 'q-new', event: 'user-questions/request', agentId: 'session-1' })
       return new Promise<unknown>(() => {})
     })
-    handle.mockImplementation(async (_chatId: string, _request: unknown, options?: { competing: () => Promise<unknown> }) => {
-      void options.competing().catch(() => {})
+    handle.mockImplementation(async (_chatId: string, _request: unknown, options?: HandleOptions) => {
+      void options?.competing?.().catch(() => {})
       return FEISHU_ANSWER
     })
 
@@ -171,7 +172,7 @@ describe('createUserQuestionListener', () => {
       fake.pending.delete('q-gone')
       return DESKTOP_ANSWER
     })
-    handle.mockImplementation(async (_chatId: string, _request: unknown, options?: { competing: () => Promise<unknown> }) => await options!.competing())
+    handle.mockImplementation(async (_chatId: string, _request: unknown, options?: HandleOptions) => await options!.competing!())
     await expect(listener(REQUEST, nextWithAnswer)).resolves.toEqual(DESKTOP_ANSWER)
     expect(fake.cancelled).toHaveLength(0)
     expect(onDismiss).toHaveBeenCalledWith('session-1', false)

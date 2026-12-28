@@ -4,6 +4,13 @@
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。每个版本在 `CHANGELOG.md` 中对应一个 `## [x.y.z]` 小节，
 发布工作流会把它提取为 GitHub Release 的说明。
 
+## [0.3.5] - 2026-12-27
+
+### Changed — DSH 0.4.0-rc.1 compatibility
+- **TS 类型映射声明迁移**：DSH `0.4.0-alpha.3` 起 `MessageSourceMap` 等 LLM 映射表条目要在 `@deepseek-ai/dsh-llm/types` 上声明，不再用包根入口（同一次编译里对两个模块名都有声明时 TypeScript 可能丢弃其中一组）。`src/bridge/dsh-agent-runtime.ts` 的 `declare module '@deepseek-ai/dsh-llm'` 已改为 `declare module '@deepseek-ai/dsh-llm/types'`；`createUserMessage` 等仍从 `@deepseek-ai/dsh-llm` 导入。**仅类型检查受影响，运行时/会话日志不变**。
+- devDependencies 升到 DSH `0.4.0-rc.1`（`@deepseek-ai/dsh-*` 0.4.0-rc.1、cordis ~4.3.0、schemastery ~3.21.0）以对当前 DSH 类型做 typecheck；peerDependencies 增加 `~4.3.0` / `~3.21.0` 兼容范围（`engines.dsh` 无需改动：`^0.3.0-rc.2 || ^0.4.0-alpha.1` 已匹配 0.4.0-rc.1）。
+- 验证：`pnpm typecheck` 通过（针对 rc.1 类型包）、`pnpm test` 354 条通过、`pnpm build` 通过；在 DSH `0.4.0-rc.1` 上插件 loaded、工具正常。
+
 ## [0.3.4] - 2026-12-25
 
 ### Fixed — `ask_user_question` no longer locks the Desktop UI

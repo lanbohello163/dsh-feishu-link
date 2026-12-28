@@ -17,7 +17,7 @@ import type { TaskTodoView, ToolCallView } from '../renderer/card-builder.js'
 import type { AgentSkillSummary, PromptOutcome, SessionSummary, WorkspaceSummary } from '../types.js'
 import { extractProducedFilePaths } from '../renderer/produced-files.js'
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'feishu-bridge': {
       kind: 'feishu-bridge'

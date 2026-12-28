@@ -2,7 +2,7 @@ import { type ContextFormed } from '@deepseek-ai/dsh-llm';
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval';
 import type { AgentRuntime, PromptContext, PromptObserver, RoutedAgent, RoutedModelSelection, RunningWatch, ModelOffer } from '../router/session-router.js';
 import type { AgentSkillSummary, PromptOutcome, SessionSummary, WorkspaceSummary } from '../types.js';
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
     interface MessageSourceMap {
         'feishu-bridge': {
             kind: 'feishu-bridge';

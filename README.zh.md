@@ -38,6 +38,7 @@
 - **扫码绑定（默认）**：设置页「连接飞书」默认用飞书扫码创建/绑定应用，凭证自动保存并重载；「手动配置 AppID / AppSecret」模式保留，供已有自建应用使用。
 - **Agent 产出文件自动回传**：一轮对话中 Agent 用 `write` / `edit` / `apply_patch` 等写文件工具产出的文档、图片、压缩包会在回合结束后自动发回原聊天（每轮最多 5 个、单个 ≤10 MB、总计 ≤20 MB）。源代码/配置/点文件与 `node_modules`、`.git`、`coverage` 自动跳过。新配置项 `autoSendFiles`（默认 `true`）可在设置页关闭。仅对飞书发起的回合生效（观察桌面端已开始的回合不会回传文件）。
 - **非阻塞启动**：`apply()` 不再 await 凭据等待；credentials 服务晚挂载时由后台 unref 定时器在 `credentialsWaitMs`（默认 10s）内自动完成激活，卸载会取消等待。
+- **兼容 DSH 0.4.1 智能体模式（PTC）**：DSH 0.4.1 起新会话默认在 `run_code` 内调用嵌套工具（`tool/ptc-dispatch-start` / `tool/ptc-dispatch`）；运行卡片的工具轨迹、审批参数摘要、产出文件自动回传与飞书 Task v2 的修改类工具识别现在都会跟随这些嵌套调用，旧会话的 `tool/call` 路径保持兼容。
 - **发布自动化**：见下方「发布与 GitHub Release」。
 
 ## 一、连接飞书

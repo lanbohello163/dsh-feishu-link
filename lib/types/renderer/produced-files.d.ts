@@ -1,7 +1,11 @@
 /**
- * Files written by the Agent during a turn, found from DSH `tool/call`
- * events (write / edit / apply_patch). Shell-created files are not visible
- * here; only files an explicit file-writing tool touched are considered.
+ * Files written by the Agent during a turn, found from DSH session events
+ * (write / edit / apply_patch). DSH 0.4.0 and earlier record native calls as
+ * `tool/call` with a JSON string `arguments`; DSH 0.4.1's default PTC mode
+ * runs nested tools inside `run_code` and records them as settled
+ * `tool/ptc-dispatch` events with object `arguments` (and no `turn`). Shell-
+ * created files are not visible here; only files an explicit file-writing
+ * tool touched are considered.
  */
 export interface ProducedFileEventLike {
     type: string;
@@ -17,8 +21,9 @@ export declare function isShareableArtifact(filePath: string): boolean;
 export declare function isImageArtifact(filePath: string): boolean;
 /**
  * Extract candidate file paths produced by write/edit/apply_patch tool calls
- * from session events (optionally restricted to events after baselineSeq and
- * to one turn). Results are de-duplicated and filtered to shareable types.
+ * from session events (native `tool/call` and PTC nested `tool/ptc-dispatch`,
+ * optionally restricted to events after baselineSeq and to one turn). Results
+ * are de-duplicated and filtered to shareable types.
  */
 export declare function extractProducedFilePaths(events: readonly ProducedFileEventLike[], options?: {
     baselineSeq?: number;

@@ -37,11 +37,12 @@ A DeepSeek Harness (DSH) Host plugin that bridges **Feishu China one-to-one chat
 - **QR binding (default)**: the settings page's Connect Feishu section scans a Feishu QR to create/bind an app and saves credentials automatically; the manual AppID/AppSecret mode remains available.
 - **Auto-return of Agent-produced files**: documents, images and archives written by `write` / `edit` / `apply_patch` during a Feishu-initiated turn are sent back to the chat after the turn completes (max 5 files, ≤10 MB each, ≤20 MB total). Source code/config/dotfiles and `node_modules`, `.git`, `coverage` are skipped. New setting `autoSendFiles` (default `true`) in the settings page. Only Feishu-initiated turns are covered; observed Desktop-started turns do not auto-send files.
 - **Non-blocking startup**: `apply()` no longer awaits the credential wait. A late-mounting credentials service is polled by a background unref timer for `credentialsWaitMs` (default 10s) and the bridge activates when the secret appears; disposal cancels the wait.
+- **DSH 0.4.1 PTC (agent mode) compatibility**: new sessions on DSH 0.4.1+ default to agent/PTC mode, where nested tools run inside `run_code` and are recorded as `tool/ptc-dispatch-start` / `tool/ptc-dispatch` instead of `tool/call`. The running card's tool trace, approval argument summaries, produced-file auto-return and Feishu Task v2 mutation detection now follow those nested dispatches; legacy `tool/call` sessions remain supported.
 - **Release automation**: see "Release and GitHub Releases" below.
 
 ## Requirements
 
-- DeepSeek Harness `0.3.x` (starting at `0.3.0-rc.2`) or `0.4.x` (starting at `0.4.0-alpha.1`; typechecked against `0.4.0-rc.1`) — `engines.dsh: ^0.3.0-rc.2 || ^0.4.0-alpha.1`.
+- DeepSeek Harness `0.3.x` (starting at `0.3.0-rc.2`) or `0.4.x` (starting at `0.4.0-alpha.1`; typechecked against `0.4.1-alpha.1`) — `engines.dsh: ^0.3.0-rc.2 || ^0.4.0-alpha.1 || ^0.4.1-alpha.1`.
 - A **Feishu China (open.feishu.cn) enterprise self-built app** with the bot capability enabled. Lark international is not supported.
 - The DSH Desktop application must stay running to receive messages. Feishu long connections do not replay messages sent while DSH was offline.
 

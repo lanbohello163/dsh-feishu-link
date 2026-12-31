@@ -484,6 +484,37 @@ function summaryFromArguments(value: unknown): string | undefined {
   return summary.length === 0 ? undefined : summary.slice(0, 200)
 }
 
+function parsedArguments(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value === 'string') {
+    try {
+      return recordOf(JSON.parse(value))
+    } catch {
+      return undefined
+    }
+  }
+  return recordOf(value)
+}
+
+/**
+ * Compact summary for a tool-progress line. Legacy `tool/call` arguments are
+ * raw JSON strings and keep their historical summary; PTC dispatch arguments
+ * are JSON values (so they are serialized first). `run_code` shows the model's
+ * own description instead of the code body.
+ */
+function summaryForTool(name: string | undefined, value: unknown): string | undefined {
+  if (name === 'run_code') {
+    const description = parsedArguments(value)?.description
+    if (typeof description === 'string') return summaryFromArguments(description)
+  }
+  if (typeof value === 'string') return summaryFromArguments(value)
+  if (value === undefined || value === null) return undefined
+  try {
+    return summaryFromArguments(JSON.stringify(value))
+  } catch {
+    return undefined
+  }
+}
+
 function syncProgressTools(
   events: readonly DshSessionEventLike[],
   baselineSeq: number,
@@ -493,15 +524,47 @@ function syncProgressTools(
   for (const event of events) {
     if (event.seq <= baselineSeq) continue
     const data = recordOf(event.data)
-    if (data === undefined || turnNumberOf(event) !== turn) continue
+    if (data === undefined) continue
+    if (event.type === 'tool/ptc-dispatch-start' || event.type === 'tool/ptc-dispatch') {
+      const parentCallId = typeof data.parentCallId === 'string' ? data.parentCallId : undefined
+      const subCallId = typeof data.subCallId === 'string' ? data.subCallId : undefined
+      // PTC dispatch events carry no `turn`: attribute them through the parent
+      // `run_code` call that this turn's tool map already tracks.
+      if (parentCallId === undefined || subCallId === undefined || !tools.has(parentCallId)) continue
+      const existing = tools.get(subCallId)
+      const name = typeof data.name === 'string' ? data.name : existing?.name ?? 'tool'
+      const summary = summaryForTool(name, data.arguments)
+      if (event.type === 'tool/ptc-dispatch-start') {
+        // Replaying an already settled sub-call must not downgrade its status.
+        if (existing?.status === 'completed' || existing?.status === 'failed') continue
+        tools.set(subCallId, {
+          id: subCallId,
+          name,
+          status: 'running',
+          ...(summary === undefined ? {} : { summary }),
+        })
+      } else {
+        const view: ToolCallView = {
+          id: subCallId,
+          name,
+          status: data.isError === true ? 'failed' : 'completed',
+        }
+        if (summary !== undefined) view.summary = summary
+        else if (existing?.summary !== undefined) view.summary = existing.summary
+        tools.set(subCallId, view)
+      }
+      continue
+    }
+    if (turnNumberOf(event) !== turn) continue
     if (event.type === 'tool/call') {
       const id = typeof data.callId === 'string' ? data.callId : undefined
       if (id === undefined) continue
       const existing = tools.get(id)
-      const summary = summaryFromArguments(data.arguments)
+      const name = typeof data.name === 'string' ? data.name : existing?.name ?? 'tool'
+      const summary = summaryForTool(name, data.arguments)
       tools.set(id, {
         id,
-        name: typeof data.name === 'string' ? data.name : existing?.name ?? 'tool',
+        name,
         status: existing?.status === 'running' || existing === undefined ? 'running' : existing.status,
         ...(summary === undefined ? {} : { summary }),
       })
@@ -522,17 +585,36 @@ function syncProgressTools(
   }
 }
 
+/**
+ * Raw JSON arguments for a tool call in DSH's session log. Native calls log
+ * them on `tool/call`; PTC nested calls log them on `tool/ptc-dispatch-start`
+ * / `tool/ptc-dispatch` under `subCallId`, which is the id approvals carry.
+ */
 function findToolArguments(
   events: readonly DshSessionEventLike[],
   callId: string,
 ): string | undefined {
   let found: string | undefined
   for (const event of events) {
-    if (event.type !== 'tool/call') continue
     const data = recordOf(event.data)
-    if (data?.callId === callId && typeof data.arguments === 'string') found = data.arguments
+    if (data === undefined) continue
+    if (event.type === 'tool/call') {
+      if (data.callId === callId && typeof data.arguments === 'string') found = data.arguments
+      continue
+    }
+    if (event.type !== 'tool/ptc-dispatch-start' && event.type !== 'tool/ptc-dispatch') continue
+    if (data.subCallId !== callId || data.arguments === undefined) continue
+    if (typeof data.arguments === 'string') {
+      found = data.arguments
+    } else {
+      try {
+        found = JSON.stringify(data.arguments)
+      } catch {
+        // Unserializable arguments cannot be shown in the approval card.
+      }
+    }
   }
-  return found === undefined ? undefined : summaryFromArguments(found)
+  return found
 }
 
 function latestTodoList(
@@ -689,15 +771,19 @@ export class DshAgentRuntime implements AgentRuntime {
       if (req === undefined) return await callNextApproval(next)
       const chatId = this.approvalChatBySession.get(raw.id)
       if (chatId === undefined) return await callNextApproval(next)
+      const toolName = typeof req.toolName === 'string' ? req.toolName : 'tool'
       const callId = typeof req.callId === 'string' ? req.callId : undefined
-      const argumentsSummary = callId === undefined
+      const callArguments = callId === undefined
         ? undefined
         : findToolArguments(raw.session.snapshotEvents(), callId)
+      const argumentsSummary = callArguments === undefined
+        ? undefined
+        : summaryForTool(toolName, callArguments)
       const reason = typeof req.reason === 'string' ? req.reason : undefined
       const signal = req.signal instanceof AbortSignal ? req.signal : undefined
       return await handler({
         chatId,
-        toolName: typeof req.toolName === 'string' ? req.toolName : 'tool',
+        toolName,
         ...(callId === undefined ? {} : { callId }),
         ...(reason === undefined ? {} : { reason }),
         ...(argumentsSummary === undefined ? {} : { argumentsSummary }),
@@ -972,8 +1058,9 @@ export class DshAgentRuntime implements AgentRuntime {
         finish()
         return
       }
-      if (eventTurn !== turn) return
-      if (event.type === 'tool/call' || event.type === 'tool/result') {
+      const isPtcDispatch = event.type === 'tool/ptc-dispatch-start' || event.type === 'tool/ptc-dispatch'
+      if (eventTurn !== turn && !isPtcDispatch) return
+      if (event.type === 'tool/call' || event.type === 'tool/result' || isPtcDispatch) {
         syncProgressTools([event], -1, turn, tools)
         progress.tools = [...tools.values()]
         emit()
@@ -1119,6 +1206,31 @@ export class DshAgentRuntime implements AgentRuntime {
         })
       })
       if (typeof disposer === 'function') disposers.push(disposer as () => void)
+      // PTC runs nested tools inside one `run_code` call while the assistant
+      // stream is idle. Track tool session events directly so the card (and
+      // mutation-task sync / auto-send decisions) update without waiting for
+      // the next stream chunk after the program finishes.
+      const sessionDisposer = raw.ctx.on('session/event', (sessionArg: unknown, eventArg: unknown) => {
+        const appended = recordOf(eventArg) ?? recordOf(sessionArg)
+        if (appended === undefined) return
+        const event = appended as unknown as DshSessionEventLike
+        if (typeof event.seq !== 'number' || typeof event.type !== 'string') return
+        if (event.seq <= baselineSeq) return
+        if (event.type !== 'tool/call' && event.type !== 'tool/result'
+          && event.type !== 'tool/ptc-dispatch-start' && event.type !== 'tool/ptc-dispatch') return
+        const current = raw.session.snapshotEvents()
+        const activeTurn = activeTurnForMessage(current, baselineSeq, message.id)
+        if (activeTurn === undefined || activeTurn.ended) return
+        syncProgressTools([event], baselineSeq, activeTurn.turn, tools)
+        progress.tools = [...tools.values()]
+        observer.onUpdate?.({
+          answer: progress.answer,
+          reasoning: progress.reasoning,
+          tools: [...tools.values()],
+          ...(progress.todos === undefined ? {} : { todos: progress.todos }),
+        })
+      })
+      if (typeof sessionDisposer === 'function') disposers.push(sessionDisposer as () => void)
     }
     if (this.approvalHandler !== undefined && raw.ctx !== undefined
       && !this.persistentApprovalDisposers.has(raw.id)) {
@@ -1126,16 +1238,20 @@ export class DshAgentRuntime implements AgentRuntime {
       const disposer = raw.ctx.on('approval/request', async (request: unknown, next: unknown) => {
         const req = recordOf(request)
         if (req === undefined) return await callNextApproval(next)
+        const toolName = typeof req.toolName === 'string' ? req.toolName : 'tool'
         const callId = typeof req.callId === 'string' ? req.callId : undefined
-        const argumentsSummary = callId === undefined
+        const callArguments = callId === undefined
           ? undefined
           : findToolArguments(raw.session.snapshotEvents(), callId)
+        const argumentsSummary = callArguments === undefined
+          ? undefined
+          : summaryForTool(toolName, callArguments)
         const reason = typeof req.reason === 'string' ? req.reason : undefined
         const signal = req.signal instanceof AbortSignal ? req.signal : undefined
         return await approvalHandler({
           chatId: context.chatId,
           messageId: context.messageId,
-          toolName: typeof req.toolName === 'string' ? req.toolName : 'tool',
+          toolName,
           ...(callId === undefined ? {} : { callId }),
           ...(reason === undefined ? {} : { reason }),
           ...(argumentsSummary === undefined ? {} : { argumentsSummary }),

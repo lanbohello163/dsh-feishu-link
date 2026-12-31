@@ -19,6 +19,28 @@ function call(seq: number, name: string, args: unknown, turn = 1): DshSessionEve
   }
 }
 
+function ptcDispatch(
+  seq: number,
+  name: string,
+  args: unknown,
+  options: { parent?: string; sub?: string; isError?: boolean; start?: boolean } = {},
+): DshSessionEventLike {
+  const parent = options.parent ?? 'call_run_code'
+  const sub = options.sub ?? `${parent}:ptc:${seq}`
+  return {
+    seq,
+    type: options.start ? 'tool/ptc-dispatch-start' : 'tool/ptc-dispatch',
+    data: {
+      rootCallId: parent,
+      parentCallId: parent,
+      subCallId: sub,
+      name,
+      arguments: args,
+      ...(options.start ? {} : { isError: options.isError ?? false, content: [] }),
+    },
+  }
+}
+
 describe('produced file extraction', () => {
   it('extracts paths from write/edit calls and apply_patch add/update/move markers', () => {
     const events: DshSessionEventLike[] = [
@@ -56,6 +78,51 @@ describe('produced file extraction', () => {
     expect(extractProducedFilePaths(events, { baselineSeq: 1, turn: 2 })).toEqual(['D:/proj/new.md'])
   })
 
+  it('extracts paths from PTC nested tool dispatches with object arguments', () => {
+    const events: DshSessionEventLike[] = [
+      {
+        seq: 1,
+        type: 'tool/call',
+        data: { turn: 1, step: 1, callId: 'call_run_code', name: 'run_code', arguments: JSON.stringify({ code: '...', description: '写文件' }) },
+      },
+      ptcDispatch(2, 'read', { file_path: 'D:/proj/readme.md' }),
+      ptcDispatch(3, 'write', { file_path: 'D:/proj/report.md', content: '# report' }),
+      ptcDispatch(4, 'edit', { file_path: 'D:/proj/src/app.ts', old_string: 'a', new_string: 'b' }),
+      ptcDispatch(5, 'apply_patch', {
+        input: [
+          '*** Begin Patch',
+          '*** Add File: D:/proj/docs/chart.md',
+          '*** Update File: D:/proj/src/main.ts',
+          '*** Move to: D:/proj/docs/guide.html',
+          '*** End Patch',
+        ].join('\n'),
+      }),
+      ptcDispatch(6, 'write', { file_path: 'D:/proj/failed.md', content: 'x' }, { isError: true }),
+      ptcDispatch(7, 'write', { file_path: 'D:/proj/started.md', content: 'x' }, { start: true }),
+      ptcDispatch(8, 'write', { file_path: 'D:/proj/node_modules/pkg/readme.md' }),
+    ]
+
+    expect(extractProducedFilePaths(events)).toEqual([
+      'D:/proj/report.md',
+      'D:/proj/docs/chart.md',
+      'D:/proj/docs/guide.html',
+    ])
+  })
+
+  it('honours baselineSeq and parent turn for PTC dispatch events', () => {
+    const parent1 = 'call_parent_1'
+    const parent2 = 'call_parent_2'
+    const events: DshSessionEventLike[] = [
+      { seq: 1, type: 'tool/call', data: { turn: 1, step: 1, callId: parent1, name: 'run_code', arguments: '{}' } },
+      ptcDispatch(2, 'write', { file_path: 'D:/proj/old.md' }, { parent: parent1 }),
+      { seq: 3, type: 'tool/call', data: { turn: 2, step: 1, callId: parent2, name: 'run_code', arguments: '{}' } },
+      ptcDispatch(4, 'write', { file_path: 'D:/proj/new.md' }, { parent: parent2 }),
+      ptcDispatch(5, 'write', { file_path: 'D:/proj/new.md' }, { parent: parent2 }),
+    ]
+
+    expect(extractProducedFilePaths(events, { baselineSeq: 1, turn: 2 })).toEqual(['D:/proj/new.md'])
+  })
+
   it('classifies shareable vs source artifacts', () => {
     expect(isShareableArtifact('D:/a/report.PDF')).toBe(true)
     expect(isShareableArtifact('D:/a/screenshot.png')).toBe(true)
@@ -79,6 +146,25 @@ describe('produced file extraction', () => {
     })
     // baseline after the tool call: the earlier file is not attributed to the new turn.
     expect(promptOutcomeFromEvents(events, 1)).toEqual({ kind: 'completed', text: '已完成' })
+  })
+
+  it('feeds PTC nested write files into the completed prompt outcome', () => {
+    const events: DshSessionEventLike[] = [
+      {
+        seq: 1,
+        type: 'tool/call',
+        data: { turn: 1, step: 1, callId: 'call_run_code', name: 'run_code', arguments: JSON.stringify({ code: 'await tools.write(...)', description: '写报告' }) },
+      },
+      ptcDispatch(2, 'write', { file_path: 'D:/proj/out/report.md', content: '# done' }),
+      { seq: 3, type: 'assistant/message', data: { turn: 1, message: { role: 'assistant', content: [{ type: 'text', text: '已完成' }] } } },
+      { seq: 4, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    ]
+
+    expect(promptOutcomeFromEvents(events, 0)).toEqual({
+      kind: 'completed',
+      text: '已完成',
+      files: ['D:/proj/out/report.md'],
+    })
   })
 
   it('extracts local artifacts referenced in the final answer and ignores URLs/source links', () => {

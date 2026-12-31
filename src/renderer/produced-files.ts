@@ -2,9 +2,13 @@ import { readFile, stat } from 'node:fs/promises'
 import { basename, extname, isAbsolute, normalize, resolve } from 'node:path'
 
 /**
- * Files written by the Agent during a turn, found from DSH `tool/call`
- * events (write / edit / apply_patch). Shell-created files are not visible
- * here; only files an explicit file-writing tool touched are considered.
+ * Files written by the Agent during a turn, found from DSH session events
+ * (write / edit / apply_patch). DSH 0.4.0 and earlier record native calls as
+ * `tool/call` with a JSON string `arguments`; DSH 0.4.1's default PTC mode
+ * runs nested tools inside `run_code` and records them as settled
+ * `tool/ptc-dispatch` events with object `arguments` (and no `turn`). Shell-
+ * created files are not visible here; only files an explicit file-writing
+ * tool touched are considered.
  */
 export interface ProducedFileEventLike {
   type: string
@@ -80,9 +84,50 @@ function extractPatchPaths(patch: string): string[] {
 }
 
 /**
+ * Parse write-tool arguments from a native `tool/call` or a settled PTC
+ * `tool/ptc-dispatch`. PTC events have no `turn`; when a turn filter is
+ * requested, attribute them through their parent `run_code` call when known.
+ */
+function writeToolArguments(
+  event: ProducedFileEventLike,
+  callTurns: ReadonlyMap<string, number>,
+  turn: number | undefined,
+): Record<string, unknown> | undefined {
+  if (event.type !== 'tool/call' && event.type !== 'tool/ptc-dispatch') return undefined
+  const data = asRecord(event.data)
+  if (data === undefined || typeof data.name !== 'string') return undefined
+  if (!WRITE_TOOL_NAMES.has(data.name.toLowerCase())) return undefined
+  if (event.type === 'tool/call') {
+    if (typeof data.arguments !== 'string') return undefined
+    if (turn !== undefined && typeof data.turn === 'number' && data.turn !== turn) return undefined
+    try {
+      return asRecord(JSON.parse(data.arguments))
+    } catch {
+      return undefined
+    }
+  }
+  // Only settled sub-calls count: a failed or merely started write produced no file.
+  if (data.isError === true) return undefined
+  if (turn !== undefined) {
+    const parentCallId = typeof data.parentCallId === 'string' ? data.parentCallId : undefined
+    const parentTurn = parentCallId === undefined ? undefined : callTurns.get(parentCallId)
+    if (parentTurn !== undefined && parentTurn !== turn) return undefined
+  }
+  if (typeof data.arguments === 'string') {
+    try {
+      return asRecord(JSON.parse(data.arguments))
+    } catch {
+      return undefined
+    }
+  }
+  return asRecord(data.arguments)
+}
+
+/**
  * Extract candidate file paths produced by write/edit/apply_patch tool calls
- * from session events (optionally restricted to events after baselineSeq and
- * to one turn). Results are de-duplicated and filtered to shareable types.
+ * from session events (native `tool/call` and PTC nested `tool/ptc-dispatch`,
+ * optionally restricted to events after baselineSeq and to one turn). Results
+ * are de-duplicated and filtered to shareable types.
  */
 export function extractProducedFilePaths(
   events: readonly ProducedFileEventLike[],
@@ -99,22 +144,18 @@ export function extractProducedFilePaths(
     seen.add(trimmed)
     if (isShareableArtifact(trimmed)) result.push(trimmed)
   }
+  const callTurns = new Map<string, number>()
   for (const event of events) {
     if (event.type !== 'tool/call') continue
-    if (typeof event.seq === 'number' && event.seq <= baseline) continue
     const data = asRecord(event.data)
-    if (data === undefined || typeof data.name !== 'string' || typeof data.arguments !== 'string') continue
-    if (!WRITE_TOOL_NAMES.has(data.name.toLowerCase())) continue
-    if (turn !== undefined && typeof data.turn === 'number' && data.turn !== turn) continue
-    let args: Record<string, unknown>
-    try {
-      const parsed = JSON.parse(data.arguments)
-      const record = asRecord(parsed)
-      if (record === undefined) continue
-      args = record
-    } catch {
-      continue
-    }
+    if (data === undefined || typeof data.callId !== 'string' || typeof data.turn !== 'number') continue
+    callTurns.set(data.callId, data.turn)
+  }
+  for (const event of events) {
+    if (event.type !== 'tool/call' && event.type !== 'tool/ptc-dispatch') continue
+    if (typeof event.seq === 'number' && event.seq <= baseline) continue
+    const args = writeToolArguments(event, callTurns, turn)
+    if (args === undefined) continue
     for (const key of ['file_path', 'filePath', 'path', 'filename', 'target_file']) add(args[key])
     if (typeof args.input === 'string' && args.input.includes('*** ')) {
       for (const path of extractPatchPaths(args.input)) add(path)

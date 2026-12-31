@@ -551,6 +551,83 @@ describe('DshAgentRuntime', () => {
     expect(raw.listeners.get('agent/assistant-stream')?.size ?? 0).toBe(0)
   })
 
+  it('tracks PTC nested tool dispatches live and uses run_code description as summary', async () => {
+    const agents = new FakeAgentsPort()
+    const raw = new FakeRawAgent('session-ptc', 'C:\\work')
+    raw.manualTurn = true
+    const idle = deferred<void>()
+    raw.whenIdleHandler = () => idle.promise
+    const runtime = new DshAgentRuntime({ agents })
+    const agent = runtime.asRoutedAgent(raw)
+    const updates: Array<{ tools: unknown[] }> = []
+    const promptPromise = runtime.prompt(agent, 'write a report', {
+      chatId: 'oc_chat', messageId: 'om_ptc',
+    }, {
+      onUpdate: snapshot => { updates.push(snapshot) },
+    })
+    const turn = raw.turnCounter
+    const parent = 'call_run_code'
+    const writeCall = `${parent}:ptc:1`
+    const readCall = `${parent}:ptc:2`
+    const push = (type: string, data: Record<string, unknown>) => {
+      const appended = event(raw.nextSeq++, type, data)
+      raw.events.push(appended)
+      raw.emit('session/event', raw, appended)
+    }
+    push('tool/call', {
+      turn, step: 1, callId: parent, name: 'run_code',
+      arguments: JSON.stringify({ code: 'await tools.write(...)', description: '写周报' }),
+    })
+    expect(updates.at(-1)).toMatchObject({
+      tools: [{ id: parent, name: 'run_code', status: 'running', summary: '写周报' }],
+    })
+    push('tool/ptc-dispatch-start', {
+      rootCallId: parent, parentCallId: parent, subCallId: writeCall, name: 'write',
+      arguments: { file_path: 'D:/proj/report.md', content: '# r' },
+    })
+    expect(updates.at(-1)).toMatchObject({
+      tools: [
+        { id: parent, name: 'run_code', status: 'running', summary: '写周报' },
+        { id: writeCall, name: 'write', status: 'running' },
+      ],
+    })
+    push('tool/ptc-dispatch', {
+      rootCallId: parent, parentCallId: parent, subCallId: writeCall, name: 'write',
+      arguments: { file_path: 'D:/proj/report.md', content: '# r' }, isError: false, content: [],
+    })
+    push('tool/ptc-dispatch-start', {
+      rootCallId: parent, parentCallId: parent, subCallId: readCall, name: 'read',
+      arguments: { file_path: 'D:/proj/report.md' },
+    })
+    push('tool/ptc-dispatch', {
+      rootCallId: parent, parentCallId: parent, subCallId: readCall, name: 'read',
+      arguments: { file_path: 'D:/proj/report.md' }, isError: true, content: [],
+    })
+    push('tool/result', {
+      turn, step: 1,
+      message: { role: 'tool', content: [], toolCallId: parent, source: { kind: 'tool', callId: parent } },
+    })
+    expect(updates.at(-1)).toMatchObject({
+      tools: [
+        { id: parent, name: 'run_code', status: 'completed', summary: '写周报' },
+        { id: writeCall, name: 'write', status: 'completed' },
+        { id: readCall, name: 'read', status: 'failed' },
+      ],
+    })
+    raw.events.push(
+      assistant(raw.nextSeq++, '周报完成'),
+      event(raw.nextSeq++, 'turn/end', { turn, reason: { kind: 'completed' } }),
+    )
+    idle.resolve()
+    await expect(promptPromise).resolves.toEqual({
+      kind: 'completed',
+      text: '周报完成',
+      files: ['D:/proj/report.md'],
+    })
+    expect(raw.listeners.get('session/event')?.size ?? 0).toBe(0)
+    expect(raw.listeners.get('agent/assistant-stream')?.size ?? 0).toBe(0)
+  })
+
   it('installs an agent-scoped approval waterfall only during the bridged prompt', async () => {
     const agents = new FakeAgentsPort()
     const raw = new FakeRawAgent('session-1', 'C:\\work')
@@ -596,6 +673,68 @@ describe('DshAgentRuntime', () => {
     )
     idle.resolve()
     await promptPromise
+    expect(raw.listeners.get('approval/request')?.size ?? 0).toBe(0)
+  })
+
+  it('reads nested PTC approval arguments from ptc dispatch events', async () => {
+    const agents = new FakeAgentsPort()
+    const raw = new FakeRawAgent('session-1', 'C:\\work')
+    raw.manualTurn = true
+    const idle = deferred<void>()
+    raw.whenIdleHandler = () => idle.promise
+    const approvalRequests: unknown[] = []
+    const runtime = new DshAgentRuntime({
+      agents,
+      approvalHandler: async (request) => {
+        approvalRequests.push(request)
+        return 'allowed-once'
+      },
+    })
+    const agent = runtime.asRoutedAgent(raw)
+    const promptPromise = runtime.prompt(agent, 'nested approval', {
+      chatId: 'oc_ptc', messageId: 'om_ptc_approval',
+    })
+    const listeners = [...(raw.listeners.get('approval/request') ?? [])]
+    expect(listeners).toHaveLength(1)
+    const parent = 'call_run_code'
+    const sub = `${parent}:ptc:1`
+    raw.events.push(
+      {
+        seq: raw.nextSeq++,
+        type: 'tool/call',
+        data: {
+          turn: raw.turnCounter, step: 1, callId: parent, name: 'run_code',
+          arguments: JSON.stringify({ code: 'await tools.write(...)', description: '写文件' }),
+        },
+      },
+      {
+        seq: raw.nextSeq++,
+        type: 'tool/ptc-dispatch-start',
+        data: {
+          rootCallId: parent, parentCallId: parent, subCallId: sub, name: 'write',
+          arguments: { file_path: 'D:/proj/a.md', content: 'x' },
+        },
+      },
+    )
+    const outcome = await listeners[0]!(
+      { agent: raw, toolName: 'write', callId: sub, reason: '需要写文件' },
+      async (): Promise<string> => 'unavailable',
+    )
+    expect(outcome).toBe('allowed-once')
+    expect(approvalRequests).toEqual([{
+      chatId: 'oc_ptc',
+      messageId: 'om_ptc_approval',
+      toolName: 'write',
+      callId: sub,
+      reason: '需要写文件',
+      argumentsSummary: '{"file_path":"D:/proj/a.md","content":"x"}',
+    }])
+    raw.events.push(
+      assistant(raw.nextSeq++, '已完成'),
+      event(raw.nextSeq++, 'turn/end', { turn: raw.turnCounter, reason: { kind: 'completed' } }),
+    )
+    idle.resolve()
+    await expect(promptPromise).resolves.toEqual({ kind: 'completed', text: '已完成' })
     expect(raw.listeners.get('approval/request')?.size ?? 0).toBe(0)
   })
 
@@ -1035,6 +1174,63 @@ describe('observeRunning', () => {
     await expect(watch!.done).resolves.toEqual({ kind: 'completed', text: '最终答复' })
     expect(raw.listeners.get('session/event')?.size ?? 0).toBe(0)
     expect(raw.listeners.get('agent/assistant-stream')?.size ?? 0).toBe(0)
+  })
+
+  it('seeds and follows PTC nested dispatches for an already-running turn', async () => {
+    const agents = new FakeAgentsPort()
+    const parent = 'call_parent'
+    const sub = `${parent}:ptc:1`
+    const raw = new FakeRawAgent('session-ptc-running', 'C:\\work', [
+      timed(0, 'turn/start', { turn: 1 }, 500),
+      timed(1, 'user/message', { id: 'u-desktop' }, 501),
+      timed(2, 'assistant/message', {
+        turn: 1, step: 1,
+        message: { role: 'assistant', content: [{ type: 'tool-call', id: parent, name: 'run_code', arguments: '{}' }] },
+      }, 600),
+      timed(3, 'tool/call', {
+        turn: 1, step: 1, callId: parent, name: 'run_code',
+        arguments: JSON.stringify({ code: 'await tools.write(...)', description: '并行写文件' }),
+      }, 700),
+      timed(4, 'tool/ptc-dispatch-start', {
+        rootCallId: parent, parentCallId: parent, subCallId: sub, name: 'write',
+        arguments: { file_path: 'D:/proj/watch.md', content: 'x' },
+      }, 800),
+    ])
+    raw.status = 'running'
+    agents.live.set(raw.id, raw)
+    const runtime = new DshAgentRuntime({ agents })
+    const updates: Array<{ tools: unknown[] }> = []
+    const watch = runtime.observeRunning(runtime.asRoutedAgent(raw), {
+      onUpdate: snapshot => { updates.push(snapshot) },
+    })
+    expect(watch).toBeDefined()
+    expect(watch!.initial).toMatchObject({
+      tools: [
+        { id: parent, name: 'run_code', status: 'running', summary: '并行写文件' },
+        { id: sub, name: 'write', status: 'running' },
+      ],
+    })
+    const settled = timed(raw.nextSeq++, 'tool/ptc-dispatch', {
+      rootCallId: parent, parentCallId: parent, subCallId: sub, name: 'write',
+      arguments: { file_path: 'D:/proj/watch.md', content: 'x' }, isError: false, content: [],
+    }, 900)
+    raw.events.push(settled)
+    raw.emit('session/event', raw.session, settled)
+    expect(updates.at(-1)).toMatchObject({
+      tools: [
+        { id: parent, name: 'run_code', status: 'running' },
+        { id: sub, name: 'write', status: 'completed' },
+      ],
+    })
+    const ended = timed(raw.nextSeq++, 'turn/end', { turn: 1, reason: { kind: 'completed' } }, 1000)
+    raw.events.push(assistant(raw.nextSeq++, '完成'), ended)
+    raw.emit('session/event', raw.session, ended)
+    await expect(watch!.done).resolves.toEqual({
+      kind: 'completed',
+      text: '完成',
+      files: ['D:/proj/watch.md'],
+    })
+    expect(raw.listeners.get('session/event')?.size ?? 0).toBe(0)
   })
 
   it('stops following on stop() without cancelling the DSH turn', async () => {

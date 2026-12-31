@@ -4,6 +4,20 @@
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。每个版本在 `CHANGELOG.md` 中对应一个 `## [x.y.z]` 小节，
 发布工作流会把它提取为 GitHub Release 的说明。
 
+## [0.3.6] - 2026-12-30
+
+### Added — DSH 0.4.1 PTC (agent mode) support
+- **跟踪 `run_code` 内嵌套工具调用**：DSH 0.4.1 起 Web/桌面端新会话默认使用智能体模式（`ptc`），工具在 `run_code` 程序内调用，会话日志记录为 `tool/ptc-dispatch-start` / `tool/ptc-dispatch`（参数为对象、无 `turn` 字段），不再有 `tool/call` 记录。飞书运行卡片现在会显示 `run_code`（用模型给出的 `description` 作为摘要）及其内部 `write`/`edit`/`apply_patch`/`read`/`bash`/`pwsh` 等工具的状态（running/completed/failed）；`prompt()` 期间新增 `session/event` 监听，程序运行过程中即可更新卡片，不必等下一次助手流式输出；`observeRunning()` 跟随桌面端回合时同样支持。
+- **产出文件自动回传**：`extractProducedFilePaths` 除 `tool/call` 外也识别已结算的 `tool/ptc-dispatch`（对象参数，成功写入才计入），支持 `baselineSeq`/`turn`（通过父 `run_code` 调用归因）与 `apply_patch`；PTC 会话里 `write`/`edit`/`apply_patch` 产出的文件会继续按 `autoSendFiles` 自动发回。
+- **飞书 Task v2 修改类工具识别**：进展里的嵌套工具名会进入 `FeishuTaskSync`，`syncMutationTasks: true` 时 `write`/`edit`/`apply_patch`/`bash`/`pwsh` 仍能触发任务同步。
+- **嵌套工具审批参数摘要**：`findToolArguments` 同时从 `tool/ptc-dispatch-start` / `tool/ptc-dispatch` 按 `subCallId` 读取参数，审批卡片可显示 `argumentsSummary`；`run_code` 的审批摘要使用 `description`。
+- 旧会话（`standard`/传统模式）的 `tool/call`、`tool/result` 路径保持不变。
+
+### Changed — DSH 0.4.1-alpha.1 compatibility
+- devDependencies 升到 DSH `0.4.1-alpha.1`（`@deepseek-ai/dsh-*` 0.4.1-alpha.1、cordis `~4.3.1-alpha.1`、schemastery `~3.21.1-alpha.1`），`pnpm typecheck` 针对 0.4.1-alpha.1 类型包通过。
+- `engines.dsh` 增加 `^0.4.1-alpha.1`；`dsh-*` peerDependencies 同步增加 `^0.4.1-alpha.1`，cordis/schemastery peer 范围增加 `~4.3.1-alpha.1` / `~3.21.1-alpha.1`（DSH 自身用 `includePrerelease: true` 判定，原范围在 0.4.1-alpha.1 上也能加载）。
+- 验证：`pnpm typecheck` 通过、`pnpm test` 360 条通过（新增 6 条 PTC 用例）、`pnpm build` 通过；在 DSH `0.4.1-alpha.1` 上插件 loaded、工具正常；用 `muse-headless` 实测 PTC headless 的 `final` 事件仍正常（`dsh-muse-link` runner 无需改动）。
+
 ## [0.3.5] - 2026-12-27
 
 ### Changed — DSH 0.4.0-rc.1 compatibility
